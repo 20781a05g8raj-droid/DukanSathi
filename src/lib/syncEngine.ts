@@ -1,0 +1,763 @@
+import { useEffect, useState } from 'react';
+import {
+  api,
+  type BillDTO,
+  type LocalCustomerRecord,
+  type LocalUdhaarEntryRecord,
+  type ProductDTO,
+  type ShopDTO,
+} from './api';
+import {
+  generateProductSku,
+  isValidNepaliMobile,
+  normalizeNepaliMobile,
+  normalizeSku,
+  type BillRecordType,
+  type PaymentType,
+  type ProductUnit,
+} from './businessRules';
+import { computeLineAmountPaisa, computeLineProfitPaisa, rupeesToPaisa } from './money';
+import {
+  enqueueSyncItem,
+  getSyncQueue,
+  markSyncItemError,
+  readShopOfflineSnapshot,
+  removeSyncItems,
+  saveCachedAuthSession,
+  saveShopOfflineSnapshot,
+  upsertLocalBill,
+  upsertLocalCustomer,
+  upsertLocalProduct,
+  upsertLocalUdhaarEntry,
+  type QueuedSyncItem,
+  type ShopOfflineSnapshot,
+} from './offlineDb';
+import { getNptDateString } from './timezone';
+import { auth } from './firebase';
+import { pushShopWorkspaceToCloud } from './firestoreSync';
+
+export interface SyncStatusState {
+  isOnline: boolean;
+  isSyncing: boolean;
+  pendingCount: number;
+  lastSyncedAt: string | null;
+  lastSyncError: string | null;
+}
+
+type Listener = () => void;
+
+let seqCounter = 0;
+function nextSeq(): number {
+  seqCounter = (seqCounter + 1) % 1000;
+  return Date.now() * 1000 + seqCounter;
+}
+
+let tempIdCounter = 0;
+function nextTempNegativeId(): number {
+  tempIdCounter = (tempIdCounter + 1) % 1000;
+  return -(Date.now() * 1000 + tempIdCounter);
+}
+
+export function generateClientUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `ds-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+class OfflineSyncManager {
+  private shopId: number | null = null;
+  private activeShopMeta: ShopDTO | null = null;
+  private snapshot: ShopOfflineSnapshot = {
+    products: [],
+    customers: [],
+    udhaarEntries: [],
+    bills: [],
+    lastSyncedAt: null,
+  };
+  private productUuidByLocalId = new Map<number, string>();
+  private syncStatus: SyncStatusState = {
+    isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+    isSyncing: false,
+    pendingCount: 0,
+    lastSyncedAt: null,
+    lastSyncError: null,
+  };
+  private listeners = new Set<Listener>();
+  private activeSyncPromise: Promise<void> | null = null;
+  private listenersAttached = false;
+  private retryTimer: number | null = null;
+
+  constructor() {
+    this.attachBrowserListeners();
+  }
+
+  private emit() {
+    for (const l of this.listeners) l();
+  }
+
+  subscribe(listener: Listener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  getStatus(): SyncStatusState {
+    return this.syncStatus;
+  }
+
+  getSnapshot(): ShopOfflineSnapshot {
+    return this.snapshot;
+  }
+
+  setActiveShopMeta(shop: ShopDTO | null) {
+    this.activeShopMeta = shop;
+  }
+
+  private attachBrowserListeners() {
+    if (typeof window === 'undefined' || this.listenersAttached) return;
+    this.listenersAttached = true;
+
+    const handleOnline = () => {
+      this.syncStatus = { ...this.syncStatus, isOnline: true };
+      this.emit();
+      void this.syncNow();
+    };
+    const handleOffline = () => {
+      this.syncStatus = { ...this.syncStatus, isOnline: false };
+      this.emit();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void this.syncNow();
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    this.retryTimer = window.setInterval(() => {
+      if (navigator.onLine && this.shopId && this.syncStatus.pendingCount > 0) {
+        void this.syncNow();
+      }
+    }, 12000);
+  }
+
+  async initShop(shopId: number): Promise<ShopOfflineSnapshot> {
+    this.shopId = shopId;
+    this.productUuidByLocalId.clear();
+
+    const [localSnap, queue] = await Promise.all([
+      readShopOfflineSnapshot(shopId),
+      getSyncQueue(shopId),
+    ]);
+
+    for (const q of queue) {
+      if (q.opType === 'product_create' && typeof q.payload.tempLocalId === 'number') {
+        this.productUuidByLocalId.set(q.payload.tempLocalId, q.clientUuid);
+      }
+    }
+
+    this.snapshot = localSnap;
+    this.syncStatus = {
+      ...this.syncStatus,
+      isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+      pendingCount: queue.length,
+      lastSyncedAt: localSnap.lastSyncedAt,
+    };
+    this.emit();
+
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      await this.syncNow();
+    }
+
+    return this.snapshot;
+  }
+
+  clearShop() {
+    this.shopId = null;
+    this.activeShopMeta = null;
+    this.productUuidByLocalId.clear();
+    this.snapshot = {
+      products: [],
+      customers: [],
+      udhaarEntries: [],
+      bills: [],
+      lastSyncedAt: null,
+    };
+    this.syncStatus = {
+      isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+      isSyncing: false,
+      pendingCount: 0,
+      lastSyncedAt: null,
+      lastSyncError: null,
+    };
+    this.emit();
+  }
+
+  async refreshPendingCount(): Promise<number> {
+    if (!this.shopId) return 0;
+    const queue = await getSyncQueue(this.shopId);
+    this.syncStatus = { ...this.syncStatus, pendingCount: queue.length };
+    this.emit();
+    return queue.length;
+  }
+
+  async syncNow(): Promise<void> {
+    if (!this.shopId) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      this.syncStatus = { ...this.syncStatus, isOnline: false };
+      this.emit();
+      return;
+    }
+    if (this.activeSyncPromise) {
+      return this.activeSyncPromise;
+    }
+
+    const targetShopId = this.shopId;
+    this.activeSyncPromise = (async () => {
+      this.syncStatus = { ...this.syncStatus, isSyncing: true, lastSyncError: null };
+      this.emit();
+
+      try {
+        // Loop until all pending queued items created prior/during sync are pushed
+        for (let pass = 0; pass < 4; pass++) {
+          const queue = await getSyncQueue(targetShopId);
+          if (queue.length === 0) break;
+
+          const pushRes = await api.syncPush(
+            queue.map((q) => ({
+              clientUuid: q.clientUuid,
+              opType: q.opType,
+              createdAt: q.createdAt,
+              nptDate: q.nptDate,
+              payload: q.payload,
+            }))
+          );
+
+          const ackedUuids: string[] = [];
+          for (const res of pushRes.results) {
+            if (res.status === 'synced' || res.status === 'already_synced') {
+              ackedUuids.push(res.clientUuid);
+            } else if (res.error) {
+              await markSyncItemError(res.clientUuid, res.error);
+            }
+          }
+
+          if (ackedUuids.length > 0) {
+            await removeSyncItems(ackedUuids);
+          } else {
+            break;
+          }
+        }
+
+        const remainingQueue = await getSyncQueue(targetShopId);
+        // Only overwrite local snapshot cleanly from server pull when queue is empty
+        // so uncommitted optimistic local writes are never clobbered mid-batch
+        if (remainingQueue.length === 0) {
+          const pulled = await api.syncPull();
+          const newSnap: ShopOfflineSnapshot = {
+            products: pulled.products,
+            customers: pulled.customers.map((c) => ({
+              id: c.id,
+              shopId: targetShopId,
+              name: c.name,
+              mobile: c.mobile,
+              createdAt: c.created_at,
+            })),
+            udhaarEntries: pulled.udhaarEntries,
+            bills: pulled.bills,
+            lastSyncedAt: pulled.syncedAt,
+          };
+          await saveShopOfflineSnapshot(targetShopId, newSnap);
+
+          if (this.shopId === targetShopId) {
+            this.snapshot = newSnap;
+            this.productUuidByLocalId.clear();
+          }
+
+          // Refresh cached shop metadata cleanly
+          await saveCachedAuthSession({
+            user: (await api.getSession().catch(() => null))?.user ?? {
+              id: 0,
+              shopId: targetShopId,
+              name: '',
+              mobile: '',
+              role: 'owner',
+            },
+            shop: pulled.shop,
+            savedAt: pulled.syncedAt,
+          }).catch(() => {});
+        }
+
+        const finalQueue = await getSyncQueue(targetShopId);
+        this.syncStatus = {
+          isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+          isSyncing: false,
+          pendingCount: finalQueue.length,
+          lastSyncedAt: this.snapshot.lastSyncedAt,
+          lastSyncError: null,
+        };
+        this.emit();
+
+        if (
+          finalQueue.length === 0 &&
+          typeof window !== 'undefined' &&
+          navigator.onLine &&
+          auth.currentUser?.emailVerified &&
+          this.activeShopMeta &&
+          this.shopId === targetShopId
+        ) {
+          void pushShopWorkspaceToCloud({
+            user: auth.currentUser,
+            shop: this.activeShopMeta,
+            snapshot: this.snapshot,
+          }).catch((err) => console.warn('Cloud mirror deferred:', err));
+        }
+      } catch (err) {
+        const isNetOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+        const msg = err instanceof Error ? err.message : 'Sync pending';
+        this.syncStatus = {
+          ...this.syncStatus,
+          isOnline: !isNetOffline,
+          isSyncing: false,
+          lastSyncError: isNetOffline ? null : msg,
+        };
+        this.emit();
+      } finally {
+        this.activeSyncPromise = null;
+      }
+    })();
+
+    return this.activeSyncPromise;
+  }
+
+  // ==================== OFFLINE-FIRST MUTATIONS ====================
+
+  async createBillOfflineFirst(params: {
+    items: Array<{ productId: number; qty: number; ratePaisa?: number }>;
+    paymentType: PaymentType;
+    recordType?: BillRecordType;
+    customerName?: string;
+    customerMobile?: string;
+  }): Promise<BillDTO> {
+    if (!this.shopId) throw new Error('No active shop.');
+    const shopId = this.shopId;
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const todayNpt = getNptDateString(now);
+
+    const customerName = (params.customerName || '').trim();
+    const rawMobile = (params.customerMobile || '').trim();
+    const customerMobile = rawMobile ? normalizeNepaliMobile(rawMobile) : '';
+
+    if (params.paymentType === 'Udhaar') {
+      if (!customerName || !isValidNepaliMobile(customerMobile)) {
+        throw new Error('Customer name and 10-digit mobile are required for Udhaar.');
+      }
+    } else if (customerMobile && !isValidNepaliMobile(customerMobile)) {
+      throw new Error('Customer mobile number must be 10 digits.');
+    }
+
+    // Validate & compute line totals from local products snapshot
+    const prodMap = new Map(this.snapshot.products.map((p) => [p.id, p]));
+    const merged = new Map<number, { prod: ProductDTO; qty: number; ratePaisa?: number }>();
+    for (const it of params.items) {
+      const prod = prodMap.get(it.productId);
+      if (!prod || !prod.isActive) throw new Error('Selected product is unavailable.');
+      if (!Number.isFinite(it.qty) || it.qty <= 0) throw new Error('Invalid quantity.');
+      if (it.ratePaisa !== undefined && (!Number.isInteger(it.ratePaisa) || it.ratePaisa < 0)) {
+        throw new Error('Price must be zero or a valid positive amount.');
+      }
+      const prev = merged.get(it.productId);
+      const nextQty = Number(((prev?.qty ?? 0) + it.qty).toFixed(3));
+      if (nextQty > prod.stock + 1e-9) {
+        throw new Error(`Only ${prod.stock} ${prod.unit} available for ${prod.name}.`);
+      }
+      merged.set(it.productId, {
+        prod,
+        qty: nextQty,
+        ratePaisa: it.ratePaisa ?? prev?.ratePaisa,
+      });
+    }
+    if (merged.size === 0) throw new Error('Add at least one item.');
+
+    const billUuid = generateClientUuid();
+    const localBillId = nextTempNegativeId();
+    const todayBillsCount = this.snapshot.bills.filter((b) => b.nptDate === todayNpt).length;
+    const tempBillNo = `${todayNpt.replace(/-/g, '')}-L${String(todayBillsCount + 1).padStart(2, '0')}`;
+
+    let totalPaisa = 0;
+    let profitPaisa = 0;
+    const updatedProducts = [...this.snapshot.products];
+    const billItems = Array.from(merged.values()).map(({ prod, qty, ratePaisa }, idx) => {
+      const effectiveRatePaisa = ratePaisa ?? prod.sellPricePaisa;
+      const amountPaisa = computeLineAmountPaisa(qty, effectiveRatePaisa);
+      const lineProfitPaisa = computeLineProfitPaisa(qty, effectiveRatePaisa, prod.costPricePaisa);
+      totalPaisa += amountPaisa;
+      profitPaisa += lineProfitPaisa;
+
+      const pIdx = updatedProducts.findIndex((p) => p.id === prod.id);
+      if (pIdx >= 0) {
+        const nextStock = Math.max(0, Number((updatedProducts[pIdx].stock - qty).toFixed(3)));
+        updatedProducts[pIdx] = {
+          ...updatedProducts[pIdx],
+          stock: nextStock,
+          isLowStock: nextStock <= updatedProducts[pIdx].lowStockLimit,
+          updatedAt: nowIso,
+        };
+      }
+
+      return {
+        id: localBillId - idx - 1,
+        productId: prod.id,
+        productName: prod.name,
+        unit: prod.unit,
+        qty,
+        ratePaisa: effectiveRatePaisa,
+        costRatePaisa: prod.costPricePaisa,
+        amountPaisa,
+        profitPaisa: lineProfitPaisa,
+      };
+    });
+
+    // Upsert local customer if mobile provided
+    let customerId: number | null = null;
+    const nextCustomers = [...this.snapshot.customers];
+    let updatedCustomer: LocalCustomerRecord | null = null;
+
+    if (customerMobile) {
+      const existingIdx = nextCustomers.findIndex((c) => c.mobile === customerMobile);
+      if (existingIdx >= 0) {
+        customerId = nextCustomers[existingIdx].id;
+        if (customerName && customerName !== nextCustomers[existingIdx].name) {
+          nextCustomers[existingIdx] = { ...nextCustomers[existingIdx], name: customerName };
+        }
+        updatedCustomer = nextCustomers[existingIdx];
+      } else {
+        customerId = nextTempNegativeId();
+        updatedCustomer = {
+          id: customerId,
+          shopId,
+          name: customerName || customerMobile,
+          mobile: customerMobile,
+          createdAt: nowIso,
+        };
+        nextCustomers.push(updatedCustomer);
+      }
+    }
+
+    const recordType: BillRecordType = params.recordType === 'record' ? 'record' : 'bill';
+    const newBill: BillDTO = {
+      id: localBillId,
+      shopId,
+      billNo: tempBillNo,
+      nptDate: todayNpt,
+      customerId,
+      customerName,
+      customerMobile,
+      paymentType: params.paymentType,
+      recordType,
+      totalPaisa,
+      profitPaisa,
+      createdAt: nowIso,
+      isCancelled: false,
+      cancelReason: '',
+      items: billItems,
+    };
+
+    const nextUdhaar = [...this.snapshot.udhaarEntries];
+    let newUdhaarEntry: LocalUdhaarEntryRecord | null = null;
+    if (params.paymentType === 'Udhaar' && customerId) {
+      newUdhaarEntry = {
+        id: nextTempNegativeId(),
+        shopId,
+        customerId,
+        billId: localBillId,
+        billNo: tempBillNo,
+        type: 'liya',
+        amountPaisa: totalPaisa,
+        paymentType: 'Udhaar',
+        note: `Bill ${tempBillNo}`,
+        nptDate: todayNpt,
+        createdAt: nowIso,
+      };
+      nextUdhaar.unshift(newUdhaarEntry);
+    }
+
+    // Write instantly to local snapshot & IndexedDB
+    this.snapshot = {
+      ...this.snapshot,
+      products: updatedProducts,
+      customers: nextCustomers,
+      udhaarEntries: nextUdhaar,
+      bills: [newBill, ...this.snapshot.bills],
+    };
+
+    const queueItem: QueuedSyncItem = {
+      clientUuid: billUuid,
+      shopId,
+      seq: nextSeq(),
+      opType: 'bill_create',
+      createdAt: nowIso,
+      nptDate: todayNpt,
+      payload: {
+        paymentType: params.paymentType,
+        recordType,
+        customerName,
+        customerMobile,
+        items: Array.from(merged.values()).map(({ prod, qty, ratePaisa }) => ({
+          productId: prod.id,
+          productClientUuid: this.productUuidByLocalId.get(prod.id),
+          qty,
+          ...(ratePaisa !== undefined ? { ratePaisa } : {}),
+        })),
+      },
+    };
+
+    await Promise.all([
+      upsertLocalBill(shopId, newBill),
+      ...Array.from(merged.keys()).map((pid) => {
+        const up = updatedProducts.find((p) => p.id === pid);
+        return up ? upsertLocalProduct(shopId, up) : Promise.resolve();
+      }),
+      updatedCustomer ? upsertLocalCustomer(shopId, updatedCustomer) : Promise.resolve(),
+      newUdhaarEntry ? upsertLocalUdhaarEntry(shopId, newUdhaarEntry) : Promise.resolve(),
+      enqueueSyncItem(queueItem),
+    ]);
+
+    await this.refreshPendingCount();
+
+    // Background auto-sync if online
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      void this.syncNow();
+    }
+
+    return newBill;
+  }
+
+  async createProductOfflineFirst(payload: {
+    name: string;
+    company?: string;
+    sku?: string;
+    costPrice: number;
+    sellPrice: number;
+    stock: number;
+    lowStockLimit: number;
+    unit: ProductUnit;
+    photo: string | null;
+  }): Promise<ProductDTO> {
+    if (!this.shopId) throw new Error('No active shop.');
+    const shopId = this.shopId;
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const todayNpt = getNptDateString(now);
+
+    const name = payload.name.trim();
+    if (!name) throw new Error('Product name is required.');
+    const company = (payload.company ?? '').trim();
+    const requestedSku = payload.sku ? normalizeSku(payload.sku) : '';
+    const existingSkus = this.snapshot.products.map((p) => p.sku);
+
+    if (requestedSku && existingSkus.some((s) => normalizeSku(s) === requestedSku)) {
+      throw new Error(`SKU "${requestedSku}" already exists in your shop.`);
+    }
+    const sku = requestedSku || generateProductSku(name, company, existingSkus);
+
+    const costPricePaisa = rupeesToPaisa(payload.costPrice);
+    const sellPricePaisa = rupeesToPaisa(payload.sellPrice);
+    const stock = Math.max(0, Number(payload.stock || 0));
+    const lowStockLimit = Math.max(0, Number(payload.lowStockLimit ?? 5));
+
+    const clientUuid = generateClientUuid();
+    const localId = nextTempNegativeId();
+    this.productUuidByLocalId.set(localId, clientUuid);
+
+    const newProduct: ProductDTO = {
+      id: localId,
+      shopId,
+      name,
+      company,
+      sku,
+      photo: payload.photo,
+      costPricePaisa,
+      sellPricePaisa,
+      stock,
+      lowStockLimit,
+      unit: payload.unit,
+      isActive: true,
+      isLowStock: stock <= lowStockLimit,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    this.snapshot = {
+      ...this.snapshot,
+      products: [...this.snapshot.products, newProduct].sort((a, b) => a.name.localeCompare(b.name)),
+    };
+
+    await Promise.all([
+      upsertLocalProduct(shopId, newProduct),
+      enqueueSyncItem({
+        clientUuid,
+        shopId,
+        seq: nextSeq(),
+        opType: 'product_create',
+        createdAt: nowIso,
+        nptDate: todayNpt,
+        payload: {
+          ...payload,
+          company,
+          sku,
+          tempLocalId: localId,
+        },
+      }),
+    ]);
+
+    await this.refreshPendingCount();
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      void this.syncNow();
+    }
+    return newProduct;
+  }
+
+  async recordPurchaseOfflineFirst(
+    productId: number,
+    payload: { supplierName: string; qty: number; costPrice: number }
+  ): Promise<ProductDTO> {
+    if (!this.shopId) throw new Error('No active shop.');
+    const shopId = this.shopId;
+    const prod = this.snapshot.products.find((p) => p.id === productId);
+    if (!prod) throw new Error('Product not found.');
+
+    const qty = Number(payload.qty);
+    if (!Number.isFinite(qty) || qty <= 0) throw new Error('Purchase quantity must be greater than zero.');
+    const costPricePaisa = rupeesToPaisa(payload.costPrice);
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const todayNpt = getNptDateString(now);
+
+    const nextStock = Number((prod.stock + qty).toFixed(3));
+    const updatedProduct: ProductDTO = {
+      ...prod,
+      stock: nextStock,
+      costPricePaisa,
+      isLowStock: nextStock <= prod.lowStockLimit,
+      updatedAt: nowIso,
+    };
+
+    this.snapshot = {
+      ...this.snapshot,
+      products: this.snapshot.products.map((p) => (p.id === productId ? updatedProduct : p)),
+    };
+
+    await Promise.all([
+      upsertLocalProduct(shopId, updatedProduct),
+      enqueueSyncItem({
+        clientUuid: generateClientUuid(),
+        shopId,
+        seq: nextSeq(),
+        opType: 'purchase_create',
+        createdAt: nowIso,
+        nptDate: todayNpt,
+        payload: {
+          productId,
+          productClientUuid: this.productUuidByLocalId.get(productId),
+          supplierName: payload.supplierName.trim(),
+          qty,
+          costPrice: payload.costPrice,
+        },
+      }),
+    ]);
+
+    await this.refreshPendingCount();
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      void this.syncNow();
+    }
+    return updatedProduct;
+  }
+
+  async recordJamaOfflineFirst(
+    customerId: number,
+    payload: { amount: number; paymentType: PaymentType; note: string }
+  ): Promise<LocalUdhaarEntryRecord> {
+    if (!this.shopId) throw new Error('No active shop.');
+    const shopId = this.shopId;
+    const customer = this.snapshot.customers.find((c) => c.id === customerId);
+    if (!customer) throw new Error('Customer not found.');
+
+    const amountPaisa = rupeesToPaisa(payload.amount);
+    if (amountPaisa <= 0) throw new Error('Jama amount must be greater than zero.');
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const todayNpt = getNptDateString(now);
+    const clientUuid = generateClientUuid();
+
+    const entry: LocalUdhaarEntryRecord = {
+      id: nextTempNegativeId(),
+      shopId,
+      customerId,
+      billId: null,
+      billNo: null,
+      type: 'jama',
+      amountPaisa,
+      paymentType: payload.paymentType,
+      note: payload.note.trim() || 'Jama repayment',
+      nptDate: todayNpt,
+      createdAt: nowIso,
+      clientUuid,
+    };
+
+    this.snapshot = {
+      ...this.snapshot,
+      udhaarEntries: [entry, ...this.snapshot.udhaarEntries],
+    };
+
+    await Promise.all([
+      upsertLocalUdhaarEntry(shopId, entry),
+      enqueueSyncItem({
+        clientUuid,
+        shopId,
+        seq: nextSeq(),
+        opType: 'jama_create',
+        createdAt: nowIso,
+        nptDate: todayNpt,
+        payload: {
+          customerId,
+          customerMobile: customer.mobile,
+          amount: payload.amount,
+          paymentType: payload.paymentType,
+          note: payload.note.trim(),
+        },
+      }),
+    ]);
+
+    await this.refreshPendingCount();
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      void this.syncNow();
+    }
+    return entry;
+  }
+}
+
+export const syncEngine = new OfflineSyncManager();
+
+export function useSyncSnapshot() {
+  const [status, setStatus] = useState<SyncStatusState>(() => syncEngine.getStatus());
+  const [snapshot, setSnapshot] = useState<ShopOfflineSnapshot>(() => syncEngine.getSnapshot());
+
+  useEffect(() => {
+    const update = () => {
+      setStatus(syncEngine.getStatus());
+      setSnapshot(syncEngine.getSnapshot());
+    };
+    update();
+    return syncEngine.subscribe(update);
+  }, []);
+
+  return { status, snapshot };
+}

@@ -1,0 +1,327 @@
+import React, { useState } from 'react';
+import { Chrome, Eye, EyeOff, Lock, Phone, ShieldCheck, Store, User } from 'lucide-react';
+import type { Language } from '../lib/businessRules';
+import { api, ApiError, type ShopDTO, type UserDTO } from '../lib/api';
+import { signInWithGooglePopup } from '../lib/firebase';
+import { getTranslations } from '../lib/i18n';
+import { PWAInstallButton } from '../components/ui';
+
+export const LoginScreen: React.FC<{
+  lang: Language;
+  onToggleLang: (lang: Language) => void;
+  adminClaimed: boolean;
+  supportPhone: string;
+  initialBlockedReason?: string;
+  onSuccess: (user: UserDTO, shop: ShopDTO | null) => void;
+}> = ({ lang, onToggleLang, adminClaimed, supportPhone, initialBlockedReason, onSuccess }) => {
+  const t = getTranslations(lang);
+  const [tab, setTab] = useState<'shop' | 'admin'>('shop');
+  const [mobile, setMobile] = useState('');
+  const [password, setPassword] = useState('');
+  const [adminName, setAdminName] = useState('Raaz (Super Admin)');
+  const [showPass, setShowPass] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(initialBlockedReason ?? null);
+  const [errorSupportPhone, setErrorSupportPhone] = useState<string | null>(
+    initialBlockedReason ? supportPhone : null
+  );
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setErrorSupportPhone(null);
+    setLoading(true);
+    try {
+      const res = await api.login(mobile, password, tab);
+      onSuccess(res.user, res.shop);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setError(err.message);
+        if (err.supportPhone) setErrorSupportPhone(err.supportPhone);
+      } else {
+        setError('Unable to sign in. Please try again.');
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleClaimAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await api.claimAdmin({ name: adminName, mobile, password });
+      onSuccess(res.user, res.shop);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create admin account.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleAdminGoogleLogin = async () => {
+    setError(null);
+    setErrorSupportPhone(null);
+    setLoading(true);
+    try {
+      const googleUser = await signInWithGooglePopup();
+      const idToken = await googleUser.getIdToken();
+      const res = await api.loginAdminWithGoogle(idToken);
+      onSuccess(res.user, res.shop);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setError(err.message);
+      } else {
+        setError(err instanceof Error ? err.message : 'Google Super Admin sign-in failed.');
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDemoFill = async () => {
+    setTab('shop');
+    setMobile('9800000001');
+    setPassword('demo1234');
+    setError(null);
+    setErrorSupportPhone(null);
+    setLoading(true);
+    try {
+      const res = await api.login('9800000001', 'demo1234');
+      onSuccess(res.user, res.shop);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setError(err.message);
+        if (err.supportPhone) setErrorSupportPhone(err.supportPhone);
+      } else {
+        setError('Demo login failed.');
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const showClaimForm = tab === 'admin' && !adminClaimed;
+
+  return (
+    <div className="min-h-screen bg-[#F7F7F4] flex flex-col justify-between px-4 py-6 sm:px-6">
+      {/* Top Language Toggle */}
+      <div className="max-w-md w-full mx-auto flex items-center justify-between">
+        <div className="flex items-center gap-2.5">
+          <div className="w-10 h-10 rounded-xl bg-[#14532D] text-white flex items-center justify-center shadow-sm">
+            <Store className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="font-extrabold text-lg tracking-tight text-[#111814] leading-tight">
+              {t.appName}
+            </div>
+            <div className="text-xs text-[#4B554E]">{t.tagline}</div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1 p-1 rounded-xl bg-[#EBEBE4] border border-black/5">
+          <button
+            type="button"
+            onClick={() => onToggleLang('ne')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap ${
+              lang === 'ne' ? 'bg-white text-[#14532D] shadow-sm' : 'text-[#4B554E]'
+            }`}
+          >
+            नेपाली
+          </button>
+          <button
+            type="button"
+            onClick={() => onToggleLang('en')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap ${
+              lang === 'en' ? 'bg-white text-[#14532D] shadow-sm' : 'text-[#4B554E]'
+            }`}
+          >
+            English
+          </button>
+        </div>
+      </div>
+
+      {/* Main Card */}
+      <div className="max-w-md w-full mx-auto my-6">
+        <div className="bg-white rounded-3xl border border-black/10 shadow-sm p-6 sm:p-7">
+          {/* Segmented Mode Switch */}
+          <div className="grid grid-cols-2 gap-1 p-1 bg-[#F1F1EC] rounded-xl mb-6">
+            <button
+              type="button"
+              onClick={() => {
+                setTab('shop');
+                if (mobile === '9800000000') setMobile('');
+                setPassword('');
+                setError(null);
+                setErrorSupportPhone(null);
+              }}
+              className={`min-h-[44px] rounded-lg text-sm font-semibold transition flex items-center justify-center gap-2 whitespace-nowrap ${
+                tab === 'shop' ? 'bg-white text-[#14532D] shadow-sm' : 'text-[#4B554E]'
+              }`}
+            >
+              <Store className="w-4 h-4" />
+              <span>{t.loginShopTab}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('admin');
+                if (!adminClaimed && (!mobile || mobile === '9800000001')) {
+                  setMobile('9800000000');
+                } else if (mobile === '9800000001' || (adminClaimed && mobile === '9800000000')) {
+                  setMobile('');
+                }
+                setPassword('');
+                setError(null);
+                setErrorSupportPhone(null);
+              }}
+              className={`min-h-[44px] rounded-lg text-sm font-semibold transition flex items-center justify-center gap-2 whitespace-nowrap ${
+                tab === 'admin' ? 'bg-white text-[#14532D] shadow-sm' : 'text-[#4B554E]'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>{t.loginAdminTab}</span>
+            </button>
+          </div>
+
+          <h1 className="text-xl font-bold text-[#111814]">
+            {showClaimForm ? t.adminClaimTitle : tab === 'admin' ? t.adminLoginTitle : t.loginTitle}
+          </h1>
+          {showClaimForm && (
+            <p className="text-sm text-[#4B554E] mt-1">{t.adminClaimSubtitle}</p>
+          )}
+
+          {error && (
+            <div
+              role="alert"
+              className="mt-4 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm font-medium"
+            >
+              <p>{error}</p>
+              {errorSupportPhone && (
+                <p className="mt-1.5 text-xs font-semibold">
+                  {t.needHelp}{' '}
+                  <a href={`tel:${errorSupportPhone}`} className="underline">
+                    {errorSupportPhone}
+                  </a>
+                </p>
+              )}
+            </div>
+          )}
+
+          <form onSubmit={showClaimForm ? handleClaimAdmin : handleLogin} className="mt-5 space-y-4">
+            {showClaimForm && (
+              <div>
+                <label htmlFor="claim-name" className="block text-sm font-semibold text-[#111814] mb-1.5">
+                  {t.yourName}
+                </label>
+                <div className="relative">
+                  <User className="w-5 h-5 text-[#4B554E] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    id="claim-name"
+                    type="text"
+                    required
+                    value={adminName}
+                    onChange={(e) => setAdminName(e.target.value)}
+                    className="w-full min-h-[48px] pl-11 pr-4 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px] text-[#111814] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label htmlFor="login-mobile" className="block text-sm font-semibold text-[#111814] mb-1.5">
+                {t.mobileLabel}
+              </label>
+              <div className="relative">
+                <Phone className="w-5 h-5 text-[#4B554E] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  id="login-mobile"
+                  type="tel"
+                  inputMode="tel"
+                  autoComplete="username"
+                  required
+                  placeholder={t.mobilePlaceholder}
+                  value={mobile}
+                  onChange={(e) => setMobile(e.target.value)}
+                  className="w-full min-h-[48px] pl-11 pr-4 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px] font-mono tabular-nums text-[#111814] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="login-password" className="block text-sm font-semibold text-[#111814] mb-1.5">
+                {t.passwordLabel}
+              </label>
+              <div className="relative">
+                <Lock className="w-5 h-5 text-[#4B554E] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  id="login-password"
+                  type={showPass ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  required
+                  placeholder={t.passwordPlaceholder}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full min-h-[48px] pl-11 pr-12 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px] text-[#111814] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPass((v) => !v)}
+                  aria-label={showPass ? 'Hide password' : 'Show password'}
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center absolute right-1 top-1/2 -translate-y-1/2 text-[#4B554E] hover:text-[#111814]"
+                >
+                  {showPass ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full min-h-[56px] rounded-xl bg-[#14532D] hover:bg-[#0F4022] disabled:opacity-60 text-white font-bold text-base shadow-sm active:scale-[0.99] transition"
+            >
+              {loading ? t.loggingIn : showClaimForm ? t.adminClaimButton : t.loginButton}
+            </button>
+          </form>
+
+          {tab === 'shop' ? (
+            <div className="mt-5 pt-5 border-t border-black/10">
+              <button
+                type="button"
+                onClick={handleDemoFill}
+                disabled={loading}
+                className="w-full min-h-[48px] px-4 rounded-xl bg-[#F1F1EC] hover:bg-emerald-50 border border-[#14532D]/20 text-[#14532D] font-semibold text-sm transition"
+              >
+                {t.demoFillButton}
+              </button>
+            </div>
+          ) : (
+            <div className="mt-5 pt-4 border-t border-black/10 space-y-3">
+              <div className="text-center text-xs font-semibold uppercase tracking-wider text-[#4B554E]">
+                {t.orContinueWith}
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleAdminGoogleLogin()}
+                disabled={loading}
+                className="w-full min-h-[48px] px-4 rounded-xl bg-[#F1F1EC] hover:bg-emerald-50 border border-[#14532D]/20 text-[#14532D] font-bold text-sm flex items-center justify-center gap-2 transition"
+              >
+                <Chrome className="w-4 h-4" />
+                <span>{t.adminGoogleSignIn}</span>
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="mt-4">
+          <PWAInstallButton label={t.installApp} />
+        </div>
+      </div>
+
+      {/* Footer Support */}
+      <div className="max-w-md w-full mx-auto text-center text-xs text-[#4B554E]">
+        {t.needHelp} <span className="font-semibold text-[#111814] tabular-nums">{supportPhone}</span>
+      </div>
+    </div>
+  );
+};

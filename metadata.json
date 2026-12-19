@@ -1,0 +1,6 @@
+{
+  "name": "DukaanSathi",
+  "description": "Mobile-first shop management, one-tap billing, udhaar khata, stock, and invoice PDF web app for small shopkeepers in Nepal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

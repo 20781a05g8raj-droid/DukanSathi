@@ -1,0 +1,241 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public/non-PII user profile linked to Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["owner", "staff", "admin"] },
+        "activeShopId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Strictly isolated PII document for user email and phone.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "mobile": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Trusted Super Admin registry document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "Shop": {
+      "title": "Shop",
+      "description": "Registered DukaanSathi shop workspace.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "localShopId": { "type": "integer" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 240 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "pan": { "type": "string", "maxLength": 32 },
+        "plan": { "type": "string", "enum": ["Demo", "Basic", "Standard"] },
+        "planExpiry": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "isActive": { "type": "boolean" },
+        "language": { "type": "string", "enum": ["ne", "en"] },
+        "ownerName": { "type": "string", "maxLength": 120 },
+        "ownerMobile": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "name", "plan", "planExpiry", "isActive", "language", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Shop inventory product with brand/company and unique SKU.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "localId": { "type": "integer" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "company": { "type": "string", "maxLength": 100 },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "costPricePaisa": { "type": "integer" },
+        "sellPricePaisa": { "type": "integer" },
+        "stock": { "type": "number" },
+        "lowStockLimit": { "type": "number" },
+        "unit": { "type": "string", "enum": ["piece", "kg", "litre", "packet"] },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "name",
+        "company",
+        "sku",
+        "costPricePaisa",
+        "sellPricePaisa",
+        "stock",
+        "lowStockLimit",
+        "unit",
+        "isActive",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Bill": {
+      "title": "Bill",
+      "description": "Sale bill or record-only entry for a shop.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "localId": { "type": "integer" },
+        "billNo": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "nptDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerMobile": { "type": "string", "maxLength": 32 },
+        "paymentType": { "type": "string", "enum": ["Cash", "eSewa", "Khalti", "Udhaar"] },
+        "recordType": { "type": "string", "enum": ["bill", "record"] },
+        "totalPaisa": { "type": "integer" },
+        "profitPaisa": { "type": "integer" },
+        "isCancelled": { "type": "boolean" },
+        "cancelReason": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "billNo",
+        "nptDate",
+        "paymentType",
+        "recordType",
+        "totalPaisa",
+        "profitPaisa",
+        "isCancelled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BillItem": {
+      "title": "BillItem",
+      "description": "Line item stored under a bill subcollection.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "integer" },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "unit": { "type": "string", "enum": ["piece", "kg", "litre", "packet"] },
+        "qty": { "type": "number" },
+        "ratePaisa": { "type": "integer" },
+        "costRatePaisa": { "type": "integer" },
+        "amountPaisa": { "type": "integer" },
+        "profitPaisa": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "productId",
+        "productName",
+        "unit",
+        "qty",
+        "ratePaisa",
+        "costRatePaisa",
+        "amountPaisa",
+        "profitPaisa",
+        "createdAt"
+      ]
+    },
+    "UdhaarCustomer": {
+      "title": "UdhaarCustomer",
+      "description": "Customer credit ledger account within a shop.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "localId": { "type": "integer" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "mobile": { "type": "string", "maxLength": 32 },
+        "balancePaisa": { "type": "integer" },
+        "lastEntryDate": { "type": "string", "maxLength": 10 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "name", "mobile", "balancePaisa", "createdAt", "updatedAt"]
+    },
+    "UdhaarEntry": {
+      "title": "UdhaarEntry",
+      "description": "Append-only udhaar liya/jama transaction entry within a shop.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "localId": { "type": "integer" },
+        "customerId": { "type": "integer" },
+        "billId": { "type": "integer" },
+        "billNo": { "type": "string", "maxLength": 48 },
+        "type": { "type": "string", "enum": ["liya", "jama"] },
+        "amountPaisa": { "type": "integer" },
+        "paymentType": { "type": "string", "enum": ["Cash", "eSewa", "Khalti", "Udhaar"] },
+        "note": { "type": "string", "maxLength": 240 },
+        "nptDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "customerId",
+        "type",
+        "amountPaisa",
+        "paymentType",
+        "nptDate",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public/non-PII user profile document."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII document for authenticated user."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Trusted Super Admin allowlist documents."
+    },
+    "/shops/{shopId}": {
+      "schema": { "$ref": "#/entities/Shop" },
+      "description": "Shop workspace documents owned by ownerUid."
+    },
+    "/shops/{shopId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Inventory catalog items belonging to a shop."
+    },
+    "/shops/{shopId}/bills/{billId}": {
+      "schema": { "$ref": "#/entities/Bill" },
+      "description": "Sales bills and record-only transactions belonging to a shop."
+    },
+    "/shops/{shopId}/bills/{billId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/BillItem" },
+      "description": "Line items under a bill or sale record."
+    },
+    "/shops/{shopId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/UdhaarCustomer" },
+      "description": "Udhaar customers belonging to a shop."
+    },
+    "/shops/{shopId}/udhaarEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/UdhaarEntry" },
+      "description": "Append-only Udhaar ledger transactions belonging to a shop."
+    }
+  }
+}

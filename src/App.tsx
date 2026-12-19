@@ -1,0 +1,502 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  BookOpen,
+  ClipboardList,
+  Home,
+  Package,
+  Settings,
+  ShoppingBag,
+  Store,
+} from 'lucide-react';
+import type { Language } from './lib/businessRules';
+import {
+  api,
+  type ShopDTO,
+  type UserDTO,
+} from './lib/api';
+import { getTranslations } from './lib/i18n';
+import { computeLocalDashboard } from './lib/localReports';
+import { clearCachedAuthSession, getCachedAuthSession, saveCachedAuthSession } from './lib/offlineDb';
+import { registerServiceWorker } from './lib/pwa';
+import { syncEngine, useSyncSnapshot } from './lib/syncEngine';
+import {
+  LoadingSkeleton,
+  OfflineIndicator,
+  PWAInstallButton,
+  SyncStatusBar,
+  ToastBanner,
+} from './components/ui';
+import { AdminScreen } from './screens/AdminScreen';
+import { DashboardScreen, type AppTab } from './screens/DashboardScreen';
+import { HisaabScreen } from './screens/HisaabScreen';
+import { LoginScreen } from './screens/LoginScreen';
+import { SellScreen } from './screens/SellScreen';
+import { SettingsScreen } from './screens/SettingsScreen';
+import { StockScreen } from './screens/StockScreen';
+import { UdhaarScreen } from './screens/UdhaarScreen';
+
+export default function App() {
+  const [booting, setBooting] = useState(true);
+  const [user, setUser] = useState<UserDTO | null>(null);
+  const [shop, setShop] = useState<ShopDTO | null>(null);
+  const [adminClaimed, setAdminClaimed] = useState(true);
+  const [supportPhone, setSupportPhone] = useState('+977-9800000000');
+  const [blockedReason, setBlockedReason] = useState<string | undefined>(undefined);
+
+  const [lang, setLang] = useState<Language>('ne');
+  const [tab, setTab] = useState<AppTab>('home');
+  const [dataLoading, setDataLoading] = useState(false);
+
+  const { status: syncStatus, snapshot } = useSyncSnapshot();
+
+  const [toast, setToast] = useState<{ id: number; message: string; type: 'success' | 'error' } | null>(
+    null
+  );
+
+  const notify = useCallback((message: string, type: 'success' | 'error' = 'success') => {
+    const id = Date.now();
+    setToast({ id, message, type });
+    window.setTimeout(() => {
+      setToast((curr) => (curr?.id === id ? null : curr));
+    }, 3200);
+  }, []);
+
+  useEffect(() => {
+    registerServiceWorker();
+  }, []);
+
+  useEffect(() => {
+    syncEngine.setActiveShopMeta(shop);
+  }, [shop]);
+
+  const hydrateShopWorkspace = useCallback(
+    async (shopId: number) => {
+      setDataLoading(true);
+      try {
+        await syncEngine.initShop(shopId);
+      } catch (err) {
+        if (navigator.onLine) {
+          notify(err instanceof Error ? err.message : 'Failed to load shop data.', 'error');
+        }
+      } finally {
+        setDataLoading(false);
+      }
+    },
+    [notify]
+  );
+
+  const checkSession = useCallback(async () => {
+    setBooting(true);
+    const cachedAuth = await getCachedAuthSession();
+
+    // Instant offline boot if shopkeeper already signed in earlier
+    if (
+      typeof navigator !== 'undefined' &&
+      !navigator.onLine &&
+      cachedAuth?.user &&
+      cachedAuth.user.role !== 'admin' &&
+      cachedAuth.shop
+    ) {
+      setUser(cachedAuth.user);
+      setShop(cachedAuth.shop);
+      if (cachedAuth.shop.language) setLang(cachedAuth.shop.language);
+      await hydrateShopWorkspace(cachedAuth.shop.id);
+      setBooting(false);
+      return;
+    }
+
+    try {
+      const s = await api.getSession();
+      setAdminClaimed(s.adminClaimed);
+      setSupportPhone(s.supportPhone);
+      setBlockedReason(s.blockedReason);
+      if (s.authenticated && s.user) {
+        setUser(s.user);
+        setShop(s.shop);
+        if (s.shop?.language) setLang(s.shop.language);
+        await saveCachedAuthSession({
+          user: s.user,
+          shop: s.shop,
+          savedAt: new Date().toISOString(),
+        });
+        if (s.user.role !== 'admin' && s.shop) {
+          await hydrateShopWorkspace(s.shop.id);
+        }
+      } else {
+        await clearCachedAuthSession();
+        syncEngine.clearShop();
+        setUser(null);
+        setShop(null);
+      }
+    } catch {
+      // Network failure or offline SW 503 -> fall back to cached local shop session cleanly
+      if (cachedAuth?.user && cachedAuth.user.role !== 'admin' && cachedAuth.shop) {
+        setUser(cachedAuth.user);
+        setShop(cachedAuth.shop);
+        if (cachedAuth.shop.language) setLang(cachedAuth.shop.language);
+        await hydrateShopWorkspace(cachedAuth.shop.id);
+      } else {
+        setUser(null);
+        setShop(null);
+      }
+    } finally {
+      setBooting(false);
+    }
+  }, [hydrateShopWorkspace]);
+
+  useEffect(() => {
+    void checkSession();
+  }, [checkSession]);
+
+  const dashboard = useMemo(
+    () =>
+      computeLocalDashboard({
+        products: snapshot.products,
+        bills: snapshot.bills,
+        customers: snapshot.customers,
+        udhaarEntries: snapshot.udhaarEntries,
+      }),
+    [snapshot]
+  );
+
+  const products = snapshot.products;
+
+  const handleToggleLanguage = async (nextLang: Language) => {
+    setLang(nextLang);
+    if (shop) {
+      const updatedShop = { ...shop, language: nextLang };
+      setShop(updatedShop);
+      if (user) {
+        void saveCachedAuthSession({ user, shop: updatedShop, savedAt: new Date().toISOString() });
+      }
+      try {
+        await api.setLanguage(nextLang);
+      } catch {
+        // local toggle already active
+      }
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await api.logout();
+    } catch {
+      // clear client state regardless
+    }
+    await clearCachedAuthSession();
+    syncEngine.clearShop();
+    setUser(null);
+    setShop(null);
+    setTab('home');
+    setBlockedReason(undefined);
+    const s = await api.getSession().catch(() => null);
+    if (s) setAdminClaimed(s.adminClaimed);
+  };
+
+  const t = getTranslations(lang);
+
+  if (booting) {
+    return (
+      <div className="min-h-screen bg-[#F7F7F4] p-4 sm:p-8 max-w-4xl mx-auto">
+        <LoadingSkeleton rows={6} />
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <>
+        <OfflineIndicator message={t.offlineBanner} pendingCount={syncStatus.pendingCount} />
+        <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+        <LoginScreen
+          lang={lang}
+          onToggleLang={(l) => setLang(l)}
+          adminClaimed={adminClaimed}
+          supportPhone={supportPhone}
+          initialBlockedReason={blockedReason}
+          onSuccess={(loggedUser, loggedShop) => {
+            setUser(loggedUser);
+            setShop(loggedShop);
+            setBlockedReason(undefined);
+            if (loggedShop?.language) setLang(loggedShop.language);
+            void saveCachedAuthSession({
+              user: loggedUser,
+              shop: loggedShop,
+              savedAt: new Date().toISOString(),
+            });
+            if (loggedUser.role !== 'admin' && loggedShop) {
+              setTab('home');
+              void hydrateShopWorkspace(loggedShop.id);
+            }
+          }}
+        />
+      </>
+    );
+  }
+
+  if (user.role === 'admin') {
+    return (
+      <>
+        <OfflineIndicator message={t.offlineBanner} pendingCount={syncStatus.pendingCount} />
+        <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+        <AdminScreen
+          lang={lang}
+          onToggleLang={(l) => setLang(l)}
+          onLogout={() => void handleLogout()}
+          onNotify={notify}
+        />
+      </>
+    );
+  }
+
+  if (!shop) return null;
+
+  const navItems: Array<{ id: AppTab; label: string; icon: React.ReactNode }> = [
+    { id: 'home', label: t.navHome, icon: <Home className="w-5 h-5" /> },
+    { id: 'sell', label: t.navSell, icon: <ShoppingBag className="w-5 h-5" /> },
+    { id: 'stock', label: t.navStock, icon: <Package className="w-5 h-5" /> },
+    { id: 'udhaar', label: t.navUdhaar, icon: <BookOpen className="w-5 h-5" /> },
+    { id: 'hisaab', label: t.navHisaab, icon: <ClipboardList className="w-5 h-5" /> },
+  ];
+
+  return (
+    <div className="min-h-screen bg-[#F7F7F4] flex flex-col lg:flex-row">
+      <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+
+      {/* Desktop Left Sidebar (260px) */}
+      <aside className="hidden lg:flex lg:w-[260px] lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-black/10 z-30">
+        <div className="p-5 border-b border-black/10 flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-[#14532D] text-white flex items-center justify-center shrink-0 overflow-hidden">
+            {shop.logo ? (
+              <img src={shop.logo} alt={shop.name} className="w-full h-full object-cover" />
+            ) : (
+              <Store className="w-5 h-5" />
+            )}
+          </div>
+          <div className="min-w-0">
+            <div className="font-extrabold text-base text-[#111814] truncate">{shop.name}</div>
+            <div className="text-xs text-[#4B554E] truncate">{t.appName}</div>
+          </div>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1" aria-label="Primary Navigation">
+          {navItems.map((item) => {
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`w-full min-h-[48px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-bold transition ${
+                  active
+                    ? 'bg-[#14532D] text-white'
+                    : 'text-[#111814] hover:bg-[#F1F1EC]'
+                }`}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setTab('settings')}
+            className={`w-full min-h-[48px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-bold transition ${
+              tab === 'settings'
+                ? 'bg-[#14532D] text-white'
+                : 'text-[#111814] hover:bg-[#F1F1EC]'
+            }`}
+          >
+            <Settings className="w-5 h-5" />
+            <span>{t.navSettings}</span>
+          </button>
+        </nav>
+
+        <div className="p-4 border-t border-black/10 space-y-2.5">
+          <PWAInstallButton label={t.installApp} />
+          <div className="grid grid-cols-2 gap-1 p-1 bg-[#F1F1EC] rounded-xl">
+            <button
+              type="button"
+              onClick={() => void handleToggleLanguage('ne')}
+              className={`min-h-[36px] rounded-lg text-xs font-bold transition ${
+                lang === 'ne' ? 'bg-white text-[#14532D] shadow-sm' : 'text-[#4B554E]'
+              }`}
+            >
+              नेपाली
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleToggleLanguage('en')}
+              className={`min-h-[36px] rounded-lg text-xs font-bold transition ${
+                lang === 'en' ? 'bg-white text-[#14532D] shadow-sm' : 'text-[#4B554E]'
+              }`}
+            >
+              English
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Column */}
+      <div className="flex-1 lg:pl-[260px] flex flex-col min-h-screen">
+        {/* Mobile Compact Top Bar (48px) */}
+        <header className="lg:hidden sticky top-0 z-30 h-12 bg-white/95 backdrop-blur-sm border-b border-black/10 px-4 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setTab('home')}
+            className="flex items-center gap-2 min-w-0 text-left"
+          >
+            <div className="w-7 h-7 rounded-lg bg-[#14532D] text-white flex items-center justify-center shrink-0 overflow-hidden">
+              {shop.logo ? (
+                <img src={shop.logo} alt={shop.name} className="w-full h-full object-cover" />
+              ) : (
+                <Store className="w-4 h-4" />
+              )}
+            </div>
+            <span className="font-extrabold text-sm text-[#111814] truncate">{t.appName}</span>
+          </button>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <PWAInstallButton label={t.installApp} compact />
+            <button
+              type="button"
+              onClick={() => void handleToggleLanguage(lang === 'ne' ? 'en' : 'ne')}
+              aria-label="Toggle Language"
+              className="min-h-[38px] px-2.5 rounded-lg bg-[#F1F1EC] text-xs font-bold text-[#14532D] whitespace-nowrap"
+            >
+              {lang === 'ne' ? 'EN' : 'ने'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('settings')}
+              aria-label={t.navSettings}
+              className={`min-h-[38px] min-w-[38px] rounded-lg flex items-center justify-center ${
+                tab === 'settings' ? 'bg-[#14532D] text-white' : 'bg-[#F1F1EC] text-[#111814]'
+              }`}
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* Sync Status Bar (Always clear: Online/Offline + Pending count) */}
+        <SyncStatusBar
+          isOnline={syncStatus.isOnline}
+          isSyncing={syncStatus.isSyncing}
+          pendingCount={syncStatus.pendingCount}
+          onlineSavedText={t.syncOnlineSaved}
+          syncingText={t.syncSyncing}
+          pendingOnlineText={t.syncPendingOnline}
+          offlineSavedText={t.syncOfflineSaved}
+          pendingLabel={t.syncPendingCountLabel}
+        />
+
+        {/* Scrollable Content */}
+        <main className="flex-1 w-full max-w-6xl mx-auto p-4 sm:p-6 pb-24 lg:pb-8">
+          {tab === 'home' && (
+            <DashboardScreen
+              lang={lang}
+              shop={shop}
+              data={dashboard}
+              loading={dataLoading && products.length === 0}
+              onNavigate={(nextTab) => setTab(nextTab)}
+            />
+          )}
+
+          {tab === 'sell' && (
+            <SellScreen
+              lang={lang}
+              shop={shop}
+              userRole={user.role}
+              products={products}
+              loading={dataLoading && products.length === 0}
+              onGoToStock={() => setTab('stock')}
+              onSaleCompleted={() => {}}
+              onNotify={notify}
+            />
+          )}
+
+          {tab === 'stock' && (
+            <StockScreen
+              lang={lang}
+              products={products}
+              loading={dataLoading && products.length === 0}
+              onRefresh={() => void syncEngine.syncNow()}
+              onNotify={notify}
+            />
+          )}
+
+          {tab === 'udhaar' && (
+            <UdhaarScreen
+              lang={lang}
+              shop={shop}
+              onGoToSell={() => setTab('sell')}
+              onUdhaarUpdated={() => {}}
+              onNotify={notify}
+            />
+          )}
+
+          {tab === 'hisaab' && (
+            <HisaabScreen
+              lang={lang}
+              shop={shop}
+              userRole={user.role}
+              onReportMutated={() => void syncEngine.syncNow()}
+              onNotify={notify}
+            />
+          )}
+
+          {tab === 'settings' && (
+            <SettingsScreen
+              lang={lang}
+              shop={shop}
+              onToggleLang={(l) => void handleToggleLanguage(l)}
+              onShopUpdated={(updated) => {
+                setShop(updated);
+                syncEngine.setActiveShopMeta(updated);
+                if (user) {
+                  void saveCachedAuthSession({ user, shop: updated, savedAt: new Date().toISOString() });
+                }
+              }}
+              onLogout={() => void handleLogout()}
+              onNotify={notify}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Mobile Fixed Bottom Navigation (5 Tabs) */}
+      <nav
+        aria-label="Mobile Navigation"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-black/10 pb-safe"
+      >
+        <div className="grid grid-cols-5 h-16 items-center">
+          {navItems.map((item) => {
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`h-full flex flex-col items-center justify-center gap-0.5 px-1 transition ${
+                  active ? 'text-[#14532D]' : 'text-[#4B554E]'
+                }`}
+              >
+                <div
+                  className={`px-3 py-1 rounded-full transition ${
+                    active ? 'bg-emerald-100 text-[#14532D]' : ''
+                  }`}
+                >
+                  {item.icon}
+                </div>
+                <span className={`text-[11px] leading-none truncate ${active ? 'font-extrabold' : 'font-semibold'}`}>
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+    </div>
+  );
+}

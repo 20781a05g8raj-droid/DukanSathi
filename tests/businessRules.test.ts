@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  buildBillWhatsAppText,
+  buildMonthlyReportWhatsAppText,
+  buildUdhaarReminderWhatsAppText,
+  buildWhatsAppUrl,
+  calculateUdhaarBalancePaisa,
+  canCancelBill,
+  formatBillNo,
+  generateProductSku,
+  isShopPlanExpired,
+  normalizeSku,
+  parseBillSequence,
+  validateSaleItems,
+  type ProductSnapshot,
+} from '../src/lib/businessRules';
+import {
+  computeLineAmountPaisa,
+  computeLineProfitPaisa,
+  formatNPR,
+  rupeesToPaisa,
+} from '../src/lib/money';
+import {
+  formatNptMonthLabel,
+  getNptDateString,
+  getNptMonthString,
+  getNptPrevMonthString,
+} from '../src/lib/timezone';
+
+test('integer paisa money math avoids floating-point drift', () => {
+  assert.equal(rupeesToPaisa(0.1) + rupeesToPaisa(0.2), 30);
+  assert.equal(rupeesToPaisa('1250.50'), 125050);
+  assert.equal(formatNPR(125000), 'Rs. 1,250');
+  assert.equal(formatNPR(125050), 'Rs. 1,250.50');
+  assert.equal(computeLineAmountPaisa(1.5, 22000), 33000);
+  assert.equal(computeLineProfitPaisa(2, 48000, 32000), 32000);
+});
+
+test('Asia/Kathmandu date, month helpers, and date-wise bill number formatting', () => {
+  // 2026-12-17T18:30:00Z is 2026-12-18 00:15 NPT (UTC+5:45)
+  const utcLate = new Date('2026-12-17T18:30:00.000Z');
+  assert.equal(getNptDateString(utcLate), '2026-12-18');
+  assert.equal(getNptMonthString(utcLate), '2026-12');
+  assert.equal(getNptPrevMonthString(utcLate), '2026-11');
+  assert.equal(getNptPrevMonthString(new Date('2026-01-15T06:00:00.000Z')), '2025-12');
+  assert.equal(formatNptMonthLabel('2026-12'), 'Dec 2026');
+  const billNo = formatBillNo('2026-12-18', 7);
+  assert.equal(billNo, '20261218-007');
+  assert.equal(parseBillSequence(billNo), 7);
+});
+
+test('validateSaleItems prevents negative stock and merges duplicate cart items', () => {
+  const products = new Map<number, ProductSnapshot>([
+    [
+      1,
+      {
+        id: 1,
+        name: 'ORYIZON Organic Moringa Powder 250g',
+        unit: 'packet',
+        stock: 5,
+        sellPricePaisa: 48000,
+        costPricePaisa: 32000,
+        isActive: true,
+      },
+    ],
+  ]);
+
+  const overStock = validateSaleItems(
+    [
+      { productId: 1, qty: 3 },
+      { productId: 1, qty: 3 },
+    ],
+    products
+  );
+  assert.equal(overStock.ok, false);
+
+  const valid = validateSaleItems([{ productId: 1, qty: 2 }], products);
+  assert.equal(valid.ok, true);
+  if (valid.ok) {
+    assert.equal(valid.totalPaisa, 96000);
+    assert.equal(valid.profitPaisa, 32000);
+  }
+
+  // Discounted selling price per unit (Rs. 450 instead of Rs. 480) updates amount and profit accurately
+  const discounted = validateSaleItems([{ productId: 1, qty: 2, ratePaisa: 45000 }], products);
+  assert.equal(discounted.ok, true);
+  if (discounted.ok) {
+    assert.equal(discounted.lines[0].ratePaisa, 45000);
+    assert.equal(discounted.totalPaisa, 90000);
+    assert.equal(discounted.profitPaisa, 26000); // 2 * (450 - 320)
+  }
+
+  // Negative custom rate must be rejected
+  const invalidRate = validateSaleItems([{ productId: 1, qty: 1, ratePaisa: -100 }], products);
+  assert.equal(invalidRate.ok, false);
+});
+
+test('calculateUdhaarBalancePaisa derives balance cleanly and ignores cancelled entries', () => {
+  const balance = calculateUdhaarBalancePaisa([
+    { type: 'liya', amountPaisa: 120000 },
+    { type: 'jama', amountPaisa: 50000 },
+    { type: 'liya', amountPaisa: 30000, isCancelled: true },
+    { type: 'liya', amountPaisa: 15000 },
+  ]);
+  assert.equal(balance, 85000);
+});
+
+test('canCancelBill enforces owner-only, same-day, and reason rules', () => {
+  assert.equal(
+    canCancelBill({
+      userRole: 'staff',
+      billNptDate: '2026-12-17',
+      todayNptDate: '2026-12-17',
+      isCancelled: false,
+      reason: 'Mistake',
+    }).ok,
+    false
+  );
+
+  assert.equal(
+    canCancelBill({
+      userRole: 'owner',
+      billNptDate: '2026-12-16',
+      todayNptDate: '2026-12-17',
+      isCancelled: false,
+      reason: 'Old bill',
+    }).ok,
+    false
+  );
+
+  assert.equal(
+    canCancelBill({
+      userRole: 'owner',
+      billNptDate: '2026-12-17',
+      todayNptDate: '2026-12-17',
+      isCancelled: false,
+      reason: 'ab',
+    }).ok,
+    false
+  );
+
+  assert.equal(
+    canCancelBill({
+      userRole: 'owner',
+      billNptDate: '2026-12-17',
+      todayNptDate: '2026-12-17',
+      isCancelled: false,
+      reason: 'Customer returned packet',
+    }).ok,
+    true
+  );
+});
+
+test('plan expiry and official WhatsApp share links (including monthly report)', () => {
+  assert.equal(isShopPlanExpired('2026-12-16', '2026-12-17'), true);
+  assert.equal(isShopPlanExpired('2026-12-17', '2026-12-17'), false);
+
+  const billText = buildBillWhatsAppText({
+    shopName: 'ORYIZON Store',
+    shopAddress: 'Birgunj',
+    shopPhone: '9800000001',
+    shopPan: '609842115',
+    billNo: '20261217-001',
+    createdAt: '2026-12-17T10:00:00.000Z',
+    paymentType: 'Cash',
+    totalPaisa: 48000,
+    items: [
+      {
+        productName: 'ORYIZON Organic Moringa Powder 250g',
+        qty: 1,
+        unit: 'packet',
+        ratePaisa: 48000,
+        amountPaisa: 48000,
+      },
+    ],
+  });
+  const url = buildWhatsAppUrl('9845112233', billText);
+  assert.ok(url.startsWith('https://wa.me/9779845112233?text='));
+
+  const reminder = buildUdhaarReminderWhatsAppText({
+    shopName: 'ORYIZON Store',
+    shopPhone: '9800000001',
+    customerName: 'Ramesh Yadav',
+    balancePaisa: 85000,
+  });
+  assert.ok(reminder.includes('Rs. 850'));
+
+  const monthlyText = buildMonthlyReportWhatsAppText({
+    shopName: 'ORYIZON Store',
+    nptMonth: '2026-12',
+    totalSalePaisa: 520000,
+    totalProfitPaisa: 140000,
+    billCount: 12,
+    cashPaisa: 300000,
+    esewaPaisa: 100000,
+    khaltiPaisa: 50000,
+    udhaarPaisa: 70000,
+    jamaMonthPaisa: 40000,
+    totalUdhaarOutstandingPaisa: 85000,
+  });
+  assert.ok(monthlyText.includes('Dec 2026'));
+  assert.ok(monthlyText.includes('Rs. 5,200'));
+});
+
+test('normalizeSku and generateProductSku produce clean unique SKUs', () => {
+  assert.equal(normalizeSku('  dabur-chawan 500g '), 'DABUR-CHAWAN-500G');
+  assert.equal(normalizeSku('***'), '');
+
+  const sku1 = generateProductSku('Chyawanprash 500g', 'Dabur', []);
+  assert.equal(sku1, 'DAB-001');
+
+  const sku2 = generateProductSku('Honey 250g', 'Dabur', ['DAB-001', 'DAB-002']);
+  assert.equal(sku2, 'DAB-003');
+
+  // Falls back to product name when company is empty
+  const sku3 = generateProductSku('Liv 52', '', []);
+  assert.equal(sku3, 'LIV-001');
+});
+
+
