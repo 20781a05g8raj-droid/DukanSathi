@@ -214,8 +214,26 @@ export function buildBillWhatsAppText(params: {
   customerName?: string;
   paymentType: PaymentType;
   totalPaisa: number;
+  paidPaisa?: number;
+  duePaisa?: number;
+  paidPaymentType?: Exclude<PaymentType, 'Udhaar'>;
   items: Array<{ productName: string; qty: number; unit: string; ratePaisa: number; amountPaisa: number }>;
 }): string {
+  const showPartialLines =
+    params.paymentType === 'Udhaar' ||
+    (typeof params.paidPaisa === 'number' && params.paidPaisa < params.totalPaisa) ||
+    (typeof params.duePaisa === 'number' && params.duePaisa > 0);
+  const effectivePaid =
+    typeof params.paidPaisa === 'number'
+      ? Math.max(0, Math.min(params.totalPaisa, params.paidPaisa))
+      : params.paymentType === 'Udhaar'
+        ? 0
+        : params.totalPaisa;
+  const effectiveDue =
+    typeof params.duePaisa === 'number'
+      ? Math.max(0, params.duePaisa)
+      : Math.max(0, params.totalPaisa - effectivePaid);
+
   const lines = [
     `*${params.shopName}*`,
     params.shopAddress ? params.shopAddress : null,
@@ -230,6 +248,14 @@ export function buildBillWhatsAppText(params: {
     ),
     '------------------------',
     `*Total: ${formatNPR(params.totalPaisa)}*`,
+    showPartialLines
+      ? `Paid${params.paidPaymentType ? ` (${params.paidPaymentType})` : ''}: ${formatNPR(effectivePaid)}`
+      : null,
+    showPartialLines
+      ? effectiveDue > 0
+        ? `*Udhaar Baki: ${formatNPR(effectiveDue)}*`
+        : 'Status: Paid in Full'
+      : null,
     `Payment: ${params.paymentType}`,
     '',
     'Thank you for shopping with us!',

@@ -9,6 +9,7 @@ import type {
   MonthlyReportDTO,
   ProductDTO,
 } from './api';
+import { resolveBillPaymentState } from './money';
 import { getNptDateOffsetString, getNptDateString } from './timezone';
 
 export function computeLocalDailyReport(params: {
@@ -30,9 +31,15 @@ export function computeLocalDailyReport(params: {
   for (const b of dayBills) {
     if (b.isCancelled) continue;
     billCount += 1;
-    totalSalePaisa += b.totalPaisa;
+    const ps = resolveBillPaymentState(b);
+    totalSalePaisa += ps.paidPaisa;
     totalProfitPaisa += b.profitPaisa;
-    split[b.paymentType] = (split[b.paymentType] ?? 0) + b.totalPaisa;
+    if (b.paymentType === 'Udhaar') {
+      if (ps.paidPaisa > 0) split[ps.paidVia] = (split[ps.paidVia] ?? 0) + ps.paidPaisa;
+      if (ps.duePaisa > 0) split.Udhaar = (split.Udhaar ?? 0) + ps.duePaisa;
+    } else {
+      split[b.paymentType] = (split[b.paymentType] ?? 0) + ps.paidPaisa;
+    }
   }
 
   const { totalOutstandingPaisa } = computeLocalUdhaarSummary({ customers, udhaarEntries, todayNpt: nptDate });
@@ -106,9 +113,9 @@ export function computeLocalMonthlyReport(params: {
 
   for (const b of activeMonthBills) {
     billCount += 1;
-    totalSalePaisa += b.totalPaisa;
+    const ps = resolveBillPaymentState(b);
+    totalSalePaisa += ps.paidPaisa;
     totalProfitPaisa += b.profitPaisa;
-    split[b.paymentType] = (split[b.paymentType] ?? 0) + b.totalPaisa;
 
     const existing = dayMap.get(b.nptDate) ?? {
       nptDate: b.nptDate,
@@ -121,12 +128,26 @@ export function computeLocalMonthlyReport(params: {
       udhaarPaisa: 0,
     };
     existing.billCount += 1;
-    existing.totalSalePaisa += b.totalPaisa;
+    existing.totalSalePaisa += ps.paidPaisa;
     existing.totalProfitPaisa += b.profitPaisa;
-    if (b.paymentType === 'Cash') existing.cashPaisa += b.totalPaisa;
-    if (b.paymentType === 'eSewa') existing.esewaPaisa += b.totalPaisa;
-    if (b.paymentType === 'Khalti') existing.khaltiPaisa += b.totalPaisa;
-    if (b.paymentType === 'Udhaar') existing.udhaarPaisa += b.totalPaisa;
+
+    if (b.paymentType === 'Udhaar') {
+      if (ps.paidPaisa > 0) {
+        split[ps.paidVia] = (split[ps.paidVia] ?? 0) + ps.paidPaisa;
+        if (ps.paidVia === 'Cash') existing.cashPaisa += ps.paidPaisa;
+        if (ps.paidVia === 'eSewa') existing.esewaPaisa += ps.paidPaisa;
+        if (ps.paidVia === 'Khalti') existing.khaltiPaisa += ps.paidPaisa;
+      }
+      if (ps.duePaisa > 0) {
+        split.Udhaar = (split.Udhaar ?? 0) + ps.duePaisa;
+        existing.udhaarPaisa += ps.duePaisa;
+      }
+    } else {
+      split[b.paymentType] = (split[b.paymentType] ?? 0) + ps.paidPaisa;
+      if (b.paymentType === 'Cash') existing.cashPaisa += ps.paidPaisa;
+      if (b.paymentType === 'eSewa') existing.esewaPaisa += ps.paidPaisa;
+      if (b.paymentType === 'Khalti') existing.khaltiPaisa += ps.paidPaisa;
+    }
     dayMap.set(b.nptDate, existing);
   }
 

@@ -248,6 +248,26 @@ export interface Translations {
   changeToReturnLabel: string;
   remainingShortLabel: string;
   exactAmountLabel: string;
+  paidNowLabel: string;
+  paidNowPlaceholder: string;
+  paidViaLabel: string;
+  udhaarBakiLabel: string;
+  paidLabel: string;
+  partialBadge: string;
+  paidBadge: string;
+  payRemainingBtn: string;
+  billPaymentHistory: string;
+  linkToBillLabel: string;
+  generalKhataOption: string;
+  autoLogoHint: string;
+  paidExceedsTotalError: string;
+  shortToUdhaarLabel: string;
+  autoUdhaarHint: string;
+  cashZeroHint: string;
+  pendingBillsTitle: string;
+  viewOrPayBill: string;
+  receivedSaleLabel: string;
+  savePartialBillBtn: string;
 }
 
 const EN: Translations = {
@@ -498,6 +518,26 @@ const EN: Translations = {
   changeToReturnLabel: 'Change to Return',
   remainingShortLabel: 'Short / Remaining',
   exactAmountLabel: 'Exact',
+  paidNowLabel: 'Paid Now (Optional, Rs.)',
+  paidNowPlaceholder: '0 (leave blank for full udhaar)',
+  paidViaLabel: 'Paid via',
+  udhaarBakiLabel: 'Udhaar Baki',
+  paidLabel: 'Paid',
+  partialBadge: 'Partial',
+  paidBadge: 'Paid',
+  payRemainingBtn: 'Add Payment / Settle Bill',
+  billPaymentHistory: 'Bill Payment History',
+  linkToBillLabel: 'Apply to Bill (Optional)',
+  generalKhataOption: 'General Khata (Auto)',
+  autoLogoHint: 'Photo optional — smart logo created automatically from name',
+  paidExceedsTotalError: 'Paid amount cannot exceed the bill total.',
+  shortToUdhaarLabel: 'Remaining → Udhaar Baki',
+  autoUdhaarHint: 'Customer paid less than bill total. Remaining amount will go to Udhaar automatically.',
+  cashZeroHint: 'For full udhaar (Rs. 0 paid), select Udhaar directly.',
+  pendingBillsTitle: 'Pending Bills (Baki)',
+  viewOrPayBill: 'View / Pay',
+  receivedSaleLabel: 'Received',
+  savePartialBillBtn: 'Save Bill & Add Baki to Udhaar',
 };
 
 const NE: Translations = {
@@ -748,6 +788,26 @@ const NE: Translations = {
   changeToReturnLabel: 'फिर्ता दिनुपर्ने',
   remainingShortLabel: 'अझै बाँकी',
   exactAmountLabel: 'बराबर',
+  paidNowLabel: 'अहिले तिरेको (ऐच्छिक, Rs.)',
+  paidNowPlaceholder: '0 (पूरा उधारोको लागि खाली राख्नुहोस्)',
+  paidViaLabel: 'भुक्तानी माध्यम',
+  udhaarBakiLabel: 'उधारो बाँकी',
+  paidLabel: 'तिरेको',
+  partialBadge: 'आंशिक',
+  paidBadge: 'चुकता',
+  payRemainingBtn: 'बाँकी रकम थप्नुहोस् / चुक्ता',
+  billPaymentHistory: 'यस बिलको भुक्तानी विवरण',
+  linkToBillLabel: 'बिलमा जोड्नुहोस् (ऐच्छिक)',
+  generalKhataOption: 'सामान्य खाता',
+  autoLogoHint: 'फोटो अनिवार्य छैन — नाम अनुसार स्मार्ट लोगो आफै बन्छ',
+  paidExceedsTotalError: 'तिरेको रकम बिलको जम्मा भन्दा बढी हुन सक्दैन।',
+  shortToUdhaarLabel: 'बाँकी → उधारो खातामा',
+  autoUdhaarHint: 'बिल भन्दा कम पैसा आयो। बाँकी रकम स्वतः उधारो खातामा जानेछ।',
+  cashZeroHint: 'पूरा उधारोको लागि सिधै उधारो छान्नुहोस्।',
+  pendingBillsTitle: 'बाँकी बिलहरू',
+  viewOrPayBill: 'हेर्नुहोस् / तिर्नुहोस्',
+  receivedSaleLabel: 'प्राप्त',
+  savePartialBillBtn: 'बिल सेभ गरी बाँकी उधारोमा लेख्नुहोस्',
 };
 
 export function getTranslations(lang: Language): Translations {

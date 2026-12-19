@@ -143,8 +143,8 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'ownerUid', 'localId', 'billNo', 'nptDate', 'customerName', 'customerMobile',
-          'paymentType', 'recordType', 'totalPaisa', 'profitPaisa',
-          'isCancelled', 'cancelReason', 'createdAt', 'updatedAt'
+          'paymentType', 'recordType', 'totalPaisa', 'paidPaisa', 'duePaisa', 'paidPaymentType',
+          'profitPaisa', 'isCancelled', 'cancelReason', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.ownerUid) &&
         (!('localId' in data) || data.localId is int) &&
@@ -155,6 +155,10 @@ service cloud.firestore {
         data.paymentType in ['Cash', 'eSewa', 'Khalti', 'Udhaar'] &&
         data.recordType in ['bill', 'record'] &&
         data.totalPaisa is int && data.totalPaisa >= 0 &&
+        (!('paidPaisa' in data) || (data.paidPaisa is int && data.paidPaisa >= 0 && data.paidPaisa <= data.totalPaisa)) &&
+        (!('duePaisa' in data) || (data.duePaisa is int && data.duePaisa >= 0 && data.duePaisa <= data.totalPaisa)) &&
+        (!('paidPaisa' in data) || !('duePaisa' in data) || data.paidPaisa + data.duePaisa == data.totalPaisa) &&
+        (!('paidPaymentType' in data) || data.paidPaymentType in ['Cash', 'eSewa', 'Khalti']) &&
         data.profitPaisa is int &&
         data.isCancelled is bool &&
         (!('cancelReason' in data) || (data.cancelReason is string && data.cancelReason.size() <= 240)) &&
@@ -384,7 +388,14 @@ service cloud.firestore {
               (
                 (incoming().isCancelled == true &&
                   incoming().diff(existing()).affectedKeys().hasOnly(['isCancelled', 'cancelReason', 'updatedAt'])) ||
-                incoming().diff(existing()).affectedKeys().hasOnly(['localId', 'updatedAt'])
+                incoming().diff(existing()).affectedKeys().hasOnly(['localId', 'updatedAt']) ||
+                (
+                  incoming().diff(existing()).affectedKeys().hasOnly(['paidPaisa', 'duePaisa', 'paidPaymentType', 'updatedAt']) &&
+                  incoming().paidPaisa is int &&
+                  incoming().duePaisa is int &&
+                  incoming().paidPaisa >= existing().get('paidPaisa', 0) &&
+                  incoming().duePaisa <= existing().get('duePaisa', existing().totalPaisa)
+                )
               )
             )
           );

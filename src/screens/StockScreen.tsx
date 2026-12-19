@@ -367,7 +367,13 @@ export const StockScreen: React.FC<{
               className="rounded-2xl bg-white border border-black/10 p-4 flex flex-col justify-between gap-3"
             >
               <div className="flex gap-3.5 items-start">
-                <ProductThumb src={p.photo} alt={p.name} className="w-20 h-20 shrink-0" />
+                <ProductThumb
+                  src={p.photo}
+                  alt={p.name}
+                  company={p.company}
+                  unit={p.unit}
+                  className="w-20 h-20 shrink-0"
+                />
                 <div className="min-w-0 flex-1">
                   <div className="font-bold text-[15px] text-[#111814] leading-snug line-clamp-2">
                     {p.name}
@@ -436,10 +442,16 @@ export const StockScreen: React.FC<{
         title={editingProduct ? t.editProduct : t.addProduct}
       >
         <form onSubmit={handleSaveProduct} className="space-y-4">
-          {/* Photo Upload */}
+          {/* Photo Upload + Live Smart Auto-Logo Preview */}
           <div className="flex items-center gap-4">
-            <ProductThumb src={pPhoto} alt={pName || 'Preview'} className="w-20 h-20 shrink-0" />
-            <div className="space-y-2 flex-1">
+            <ProductThumb
+              src={pPhoto}
+              alt={pName || 'Product'}
+              company={pCompany}
+              unit={pUnit}
+              className="w-20 h-20 shrink-0"
+            />
+            <div className="space-y-1.5 flex-1">
               <label className="inline-flex items-center gap-2 min-h-[44px] px-4 rounded-xl bg-[#F1F1EC] hover:bg-neutral-200 text-[#111814] font-semibold text-sm cursor-pointer transition">
                 <Camera className="w-4 h-4" />
                 <span>{t.uploadPhoto}</span>
@@ -451,7 +463,11 @@ export const StockScreen: React.FC<{
                   className="sr-only"
                 />
               </label>
-              {pPhoto && (
+              {!pPhoto ? (
+                <p className="text-[11px] font-medium text-[#4B554E] leading-snug">
+                  {t.autoLogoHint}
+                </p>
+              ) : (
                 <button
                   type="button"
                   onClick={() => setPPhoto(null)}

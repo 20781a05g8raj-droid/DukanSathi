@@ -60,6 +60,11 @@ function validateBlueprintPayloads() {
     rules.includes("request.auth.token.firebase.sign_in_provider == 'password'"),
     'Missing password provider check on mobile auth alias'
   );
+  assert.ok(
+    rules.includes('data.paidPaisa + data.duePaisa == data.totalPaisa') &&
+      rules.includes("incoming().paidPaisa >= existing().get('paidPaisa', 0)"),
+    'Missing monotonic partial payment bill settlement guard'
+  );
 }
 
 test('Firestore rules satisfy Eight Pillars, blueprint coverage, and Dirty Dozen defenses', () => {

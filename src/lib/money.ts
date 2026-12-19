@@ -98,3 +98,103 @@ export function getQuickCashAmounts(totalPaisa: number): number[] {
     .sort((a, b) => a - b)
     .slice(0, 4);
 }
+
+export interface PartialPaymentSplit {
+  paidPaisa: number;
+  duePaisa: number;
+  isValid: boolean;
+  error?: string;
+}
+
+export function computePartialPaymentSplit(
+  totalPaisa: number,
+  paidNowRaw: string | number
+): PartialPaymentSplit {
+  const safeTotal = Math.max(0, Math.round(totalPaisa || 0));
+  const rawStr = typeof paidNowRaw === 'number' ? String(paidNowRaw) : paidNowRaw.trim();
+  if (!rawStr) {
+    return { paidPaisa: 0, duePaisa: safeTotal, isValid: true };
+  }
+  const parsed = Number(rawStr);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return { paidPaisa: 0, duePaisa: safeTotal, isValid: false, error: 'Enter a valid paid amount.' };
+  }
+  const paidPaisa = Math.round(parsed * 100);
+  if (paidPaisa > safeTotal) {
+    return {
+      paidPaisa,
+      duePaisa: 0,
+      isValid: false,
+      error: 'Paid amount cannot exceed the bill total.',
+    };
+  }
+  return {
+    paidPaisa,
+    duePaisa: Math.max(0, safeTotal - paidPaisa),
+    isValid: true,
+  };
+}
+
+export type BillPaymentStatus = 'paid' | 'partial' | 'udhaar';
+
+export interface BillPaymentState {
+  status: BillPaymentStatus;
+  paidPaisa: number;
+  duePaisa: number;
+  paidVia: 'Cash' | 'eSewa' | 'Khalti';
+  hasPartialHistory: boolean;
+}
+
+export function resolveBillPaymentState(bill: {
+  totalPaisa: number;
+  paymentType: 'Cash' | 'eSewa' | 'Khalti' | 'Udhaar';
+  paidPaisa?: number;
+  duePaisa?: number;
+  paidPaymentType?: 'Cash' | 'eSewa' | 'Khalti';
+}): BillPaymentState {
+  const total = Math.max(0, Math.round(bill.totalPaisa || 0));
+  const paidVia: 'Cash' | 'eSewa' | 'Khalti' =
+    bill.paidPaymentType === 'eSewa' || bill.paidPaymentType === 'Khalti'
+      ? bill.paidPaymentType
+      : bill.paymentType === 'eSewa' || bill.paymentType === 'Khalti'
+        ? bill.paymentType
+        : 'Cash';
+
+  const hasExplicit = typeof bill.paidPaisa === 'number' || typeof bill.duePaisa === 'number';
+  if (hasExplicit) {
+    const rawPaid =
+      typeof bill.paidPaisa === 'number'
+        ? bill.paidPaisa
+        : total - Math.max(0, Math.round(bill.duePaisa ?? 0));
+    const paidPaisa = Math.min(total, Math.max(0, Math.round(rawPaid)));
+    const duePaisa = Math.max(0, total - paidPaisa);
+    const status: BillPaymentStatus =
+      duePaisa === 0 ? 'paid' : paidPaisa > 0 ? 'partial' : 'udhaar';
+    return {
+      status,
+      paidPaisa,
+      duePaisa,
+      paidVia,
+      hasPartialHistory: bill.paymentType === 'Udhaar' || paidPaisa < total || duePaisa > 0,
+    };
+  }
+
+  if (bill.paymentType === 'Udhaar') {
+    return {
+      status: total > 0 ? 'udhaar' : 'paid',
+      paidPaisa: 0,
+      duePaisa: total,
+      paidVia,
+      hasPartialHistory: true,
+    };
+  }
+
+  return {
+    status: 'paid',
+    paidPaisa: total,
+    duePaisa: 0,
+    paidVia,
+    hasPartialHistory: false,
+  };
+}
+

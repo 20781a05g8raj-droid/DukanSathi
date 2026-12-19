@@ -88,6 +88,9 @@ export interface BillDTO {
   paymentType: PaymentType;
   recordType?: BillRecordType;
   totalPaisa: number;
+  paidPaisa?: number;
+  duePaisa?: number;
+  paidPaymentType?: Exclude<PaymentType, 'Udhaar'>;
   profitPaisa: number;
   createdAt: string;
   isCancelled: boolean;

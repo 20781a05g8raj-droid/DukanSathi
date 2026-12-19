@@ -19,10 +19,17 @@ import {
   computeCashChangePaisa,
   computeLineAmountPaisa,
   computeLineProfitPaisa,
+  computePartialPaymentSplit,
   formatNPR,
   getQuickCashAmounts,
+  resolveBillPaymentState,
   rupeesToPaisa,
 } from '../src/lib/money';
+import {
+  detectProductAvatarCategory,
+  extractProductInitials,
+  getProductAvatarStyle,
+} from '../src/lib/productAvatar';
 import {
   formatNptMonthLabel,
   getNptDateString,
@@ -249,5 +256,100 @@ test('normalizeSku and generateProductSku produce clean unique SKUs', () => {
   const sku3 = generateProductSku('Liv 52', '', []);
   assert.equal(sku3, 'LIV-001');
 });
+
+test('partial payment split and bill payment state handle partial, settled, overpay, and legacy bills', () => {
+  // Rs. 1,000 bill, customer pays Rs. 400 now -> Rs. 600 udhaar baki
+  const partial = computePartialPaymentSplit(100000, '400');
+  assert.equal(partial.isValid, true);
+  assert.equal(partial.paidPaisa, 40000);
+  assert.equal(partial.duePaisa, 60000);
+
+  // Blank paid now -> full udhaar
+  const fullUdhaar = computePartialPaymentSplit(100000, '');
+  assert.equal(fullUdhaar.isValid, true);
+  assert.equal(fullUdhaar.paidPaisa, 0);
+  assert.equal(fullUdhaar.duePaisa, 100000);
+
+  // Overpayment rejected
+  const overpaid = computePartialPaymentSplit(100000, '1200');
+  assert.equal(overpaid.isValid, false);
+
+  // Bill payment state resolution
+  const partialState = resolveBillPaymentState({
+    totalPaisa: 100000,
+    paymentType: 'Udhaar',
+    paidPaisa: 40000,
+    duePaisa: 60000,
+    paidPaymentType: 'Cash',
+  });
+  assert.equal(partialState.status, 'partial');
+  assert.equal(partialState.paidPaisa, 40000);
+  assert.equal(partialState.duePaisa, 60000);
+  assert.equal(partialState.paidVia, 'Cash');
+  assert.equal(partialState.hasPartialHistory, true);
+
+  // After paying remaining Rs. 600 later
+  const settledState = resolveBillPaymentState({
+    totalPaisa: 100000,
+    paymentType: 'Udhaar',
+    paidPaisa: 100000,
+    duePaisa: 0,
+    paidPaymentType: 'eSewa',
+  });
+  assert.equal(settledState.status, 'paid');
+  assert.equal(settledState.duePaisa, 0);
+  assert.equal(settledState.hasPartialHistory, true);
+
+  // Legacy Udhaar bill without explicit paid/due fields
+  const legacyUdhaar = resolveBillPaymentState({
+    totalPaisa: 50000,
+    paymentType: 'Udhaar',
+  });
+  assert.equal(legacyUdhaar.status, 'udhaar');
+  assert.equal(legacyUdhaar.paidPaisa, 0);
+  assert.equal(legacyUdhaar.duePaisa, 50000);
+
+  // WhatsApp receipt includes Paid & Udhaar Baki lines
+  const waText = buildBillWhatsAppText({
+    shopName: 'Dukaan',
+    shopAddress: '',
+    shopPhone: '9821863885',
+    shopPan: '',
+    billNo: '20261219-001',
+    createdAt: '2026-12-19T10:00:00.000Z',
+    paymentType: 'Udhaar',
+    totalPaisa: 100000,
+    paidPaisa: 40000,
+    duePaisa: 60000,
+    paidPaymentType: 'Cash',
+    items: [{ productName: 'Rice', qty: 10, unit: 'kg', ratePaisa: 10000, amountPaisa: 100000 }],
+  });
+  assert.ok(waText.includes('Paid (Cash): Rs. 400'));
+  assert.ok(waText.includes('Udhaar Baki: Rs. 600'));
+});
+
+test('smart product avatar detects categories, initials, and deterministic palettes', () => {
+  assert.equal(detectProductAvatarCategory('Wai Wai Noodles', 'CG'), 'snack');
+  assert.equal(extractProductInitials('Wai Wai Noodles'), 'WW');
+
+  assert.equal(detectProductAvatarCategory('Basmati Rice 5kg', ''), 'grain');
+  assert.equal(extractProductInitials('Basmati Rice 5kg'), 'BR');
+
+  assert.equal(detectProductAvatarCategory('Amul Milk 1L', 'Amul'), 'dairy');
+  assert.equal(detectProductAvatarCategory('Sunflower Oil', ''), 'oil');
+  assert.equal(detectProductAvatarCategory('Lifebuoy Soap', ''), 'soap');
+  assert.equal(detectProductAvatarCategory('Dabur Honey 250g', 'Dabur'), 'sweet');
+
+  // Unit fallback when product name is generic
+  assert.equal(detectProductAvatarCategory('Special Item', '', 'litre'), 'drink');
+  assert.equal(detectProductAvatarCategory('Special Item', '', 'kg'), 'grain');
+
+  // Deterministic style for unknown products
+  const s1 = getProductAvatarStyle('Mystery Box', '');
+  const s2 = getProductAvatarStyle('Mystery Box', '');
+  assert.equal(s1.bgClass, s2.bgClass);
+  assert.equal(s1.initials, 'MB');
+});
+
 
 

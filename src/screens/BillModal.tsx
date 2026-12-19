@@ -1,18 +1,19 @@
-import React, { useState } from 'react';
-import { Ban, FileText, MessageCircle, Plus } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Ban, CheckCircle2, FileText, MessageCircle, Plus, Wallet } from 'lucide-react';
 import {
   buildBillWhatsAppText,
   buildWhatsAppUrl,
   type Language,
+  type PaymentType,
   type UserRole,
 } from '../lib/businessRules';
 import { api, type BillDTO, type ShopDTO } from '../lib/api';
-import { cancelCloudBill } from '../lib/cloudBackend';
+import { cancelCloudBill, fetchCloudBillItems } from '../lib/cloudBackend';
 import { getTranslations } from '../lib/i18n';
-import { formatNPR } from '../lib/money';
+import { formatNPR, paisaToRupeesNumber, resolveBillPaymentState } from '../lib/money';
 import { printBillInvoice } from '../lib/printableReports';
 import { useOnlineStatus } from '../lib/pwa';
-import { syncEngine } from '../lib/syncEngine';
+import { syncEngine, useSyncSnapshot } from '../lib/syncEngine';
 import { formatNptDateTime, getNptDateString } from '../lib/timezone';
 import { BottomSheet } from '../components/ui';
 
@@ -26,39 +27,107 @@ export const BillModal: React.FC<{
   lang: Language;
   onNewBill?: () => void;
   onBillCancelled: (updatedBill: BillDTO) => void;
+  onBillUpdated?: (updatedBill: BillDTO) => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
-}> = ({ open, onClose, bill, cashSummary, shop, userRole, lang, onNewBill, onBillCancelled, onNotify }) => {
+}> = ({
+  open,
+  onClose,
+  bill,
+  cashSummary,
+  shop,
+  userRole,
+  lang,
+  onNewBill,
+  onBillCancelled,
+  onBillUpdated,
+  onNotify,
+}) => {
   const t = getTranslations(lang);
   const isOnline = useOnlineStatus();
+  const { snapshot } = useSyncSnapshot();
   const [showCancelForm, setShowCancelForm] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelling, setCancelling] = useState(false);
+  const [showPayForm, setShowPayForm] = useState(false);
+  const [payAmount, setPayAmount] = useState('');
+  const [payMethod, setPayMethod] = useState<Exclude<PaymentType, 'Udhaar'>>('Cash');
+  const [payNote, setPayNote] = useState('');
+  const [savingPay, setSavingPay] = useState(false);
+  const [loadingItems, setLoadingItems] = useState(false);
 
-  if (!bill) return null;
+  const liveBill = useMemo(() => {
+    if (!bill) return null;
+    return snapshot.bills.find((b) => b.id === bill.id || b.billNo === bill.billNo) ?? bill;
+  }, [bill, snapshot.bills]);
+
+  useEffect(() => {
+    if (!open || !liveBill || !isOnline || liveBill.id <= 0) return;
+    if (liveBill.items && liveBill.items.length > 0) return;
+    const ctx = syncEngine.getCloudContext();
+    if (!ctx) return;
+    let cancelled = false;
+    setLoadingItems(true);
+    fetchCloudBillItems({
+      shopDocId: ctx.shopDocId,
+      ownerUid: ctx.ownerUid,
+      billLocalId: liveBill.id,
+    })
+      .then((fetched) => {
+        if (cancelled || fetched.length === 0) return;
+        void syncEngine.updateLocalBillDirect({ ...liveBill, items: fetched });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingItems(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, liveBill?.id, liveBill?.items?.length, isOnline]);
+
+  const billPayments = useMemo(() => {
+    if (!liveBill) return [];
+    return snapshot.udhaarEntries
+      .filter(
+        (e) =>
+          e.type === 'jama' &&
+          ((liveBill.id && e.billId === liveBill.id) || (liveBill.billNo && e.billNo === liveBill.billNo))
+      )
+      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+  }, [liveBill, snapshot.udhaarEntries]);
+
+  if (!liveBill) return null;
+  const currentBill = liveBill;
+  const paymentState = resolveBillPaymentState(currentBill);
 
   const cloudCtx = syncEngine.getCloudContext();
   const isDemo = syncEngine.isLocalDemoMode();
   const isClientStandalone = Boolean(cloudCtx) || isDemo;
 
-  const isSyncedBill = bill.id > 0;
+  const isSyncedBill = currentBill.id > 0;
   const todayNpt = getNptDateString();
   const canCancel =
     (isDemo || (isOnline && isSyncedBill)) &&
     userRole === 'owner' &&
-    !bill.isCancelled &&
-    bill.nptDate === todayNpt;
-  const items = bill.items ?? [];
+    !currentBill.isCancelled &&
+    currentBill.nptDate === todayNpt;
+  const canSettle =
+    userRole === 'owner' && !currentBill.isCancelled && paymentState.duePaisa > 0;
+  const items = currentBill.items ?? [];
 
   const whatsappText = buildBillWhatsAppText({
     shopName: shop.name,
     shopAddress: shop.address,
     shopPhone: shop.phone,
     shopPan: shop.pan,
-    billNo: bill.billNo,
-    createdAt: bill.createdAt,
-    customerName: bill.customerName || undefined,
-    paymentType: bill.paymentType,
-    totalPaisa: bill.totalPaisa,
+    billNo: currentBill.billNo,
+    createdAt: currentBill.createdAt,
+    customerName: currentBill.customerName || undefined,
+    paymentType: currentBill.paymentType,
+    totalPaisa: currentBill.totalPaisa,
+    paidPaisa: paymentState.hasPartialHistory ? paymentState.paidPaisa : undefined,
+    duePaisa: paymentState.hasPartialHistory ? paymentState.duePaisa : undefined,
+    paidPaymentType: paymentState.hasPartialHistory ? paymentState.paidVia : undefined,
     items: items.map((i) => ({
       productName: i.productName,
       qty: i.qty,
@@ -68,8 +137,34 @@ export const BillModal: React.FC<{
     })),
   });
 
-  const whatsappHref = buildWhatsAppUrl(bill.customerMobile, whatsappText);
-  const pdfHref = `/api/bills/${bill.id}/pdf`;
+  const whatsappHref = buildWhatsAppUrl(currentBill.customerMobile, whatsappText);
+  const pdfHref = `/api/bills/${currentBill.id}/pdf`;
+
+  const handleSettleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingPay) return;
+    setSavingPay(true);
+    try {
+      const res = await syncEngine.settleBillPaymentOfflineFirst(currentBill, {
+        amount: Number(payAmount),
+        paymentType: payMethod,
+        note: payNote.trim(),
+      });
+      setShowPayForm(false);
+      setPayAmount('');
+      setPayNote('');
+      onBillUpdated?.(res.bill);
+      onNotify(
+        (res.bill.duePaisa ?? 0) === 0
+          ? `Bill #${currentBill.billNo} settled in full!`
+          : `Payment added to Bill #${currentBill.billNo}.`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not save payment.', 'error');
+    } finally {
+      setSavingPay(false);
+    }
+  };
 
   const handleCancelSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -81,14 +176,14 @@ export const BillModal: React.FC<{
     try {
       let updated: BillDTO;
       if (isDemo) {
-        updated = { ...bill, isCancelled: true, cancelReason: cancelReason.trim() };
+        updated = { ...currentBill, isCancelled: true, cancelReason: cancelReason.trim() };
         await syncEngine.updateLocalBillDirect(updated);
       } else if (cloudCtx) {
-        updated = await cancelCloudBill(cloudCtx.shopDocId, cloudCtx.ownerUid, bill, cancelReason.trim());
+        updated = await cancelCloudBill(cloudCtx.shopDocId, cloudCtx.ownerUid, currentBill, cancelReason.trim());
         await syncEngine.updateLocalBillDirect(updated);
         void syncEngine.syncNow();
       } else {
-        const res = await api.cancelBill(bill.id, cancelReason.trim());
+        const res = await api.cancelBill(currentBill.id, cancelReason.trim());
         updated = res.bill;
         void syncEngine.syncNow();
       }
@@ -104,7 +199,7 @@ export const BillModal: React.FC<{
   };
 
   return (
-    <BottomSheet open={open} onClose={onClose} title={`${t.billHeading} #${bill.billNo}`}>
+    <BottomSheet open={open} onClose={onClose} title={`${t.billHeading} #${currentBill.billNo}`}>
       <div className="space-y-4">
         {/* Thermal Receipt Card */}
         <div className="rounded-2xl bg-[#FDFDFB] border border-black/15 p-4 text-sm">
@@ -130,33 +225,33 @@ export const BillModal: React.FC<{
           <div className="py-2.5 border-b border-dashed border-neutral-300 space-y-1 text-xs">
             <div className="flex justify-between">
               <span className="text-[#4B554E]">{t.billNo}:</span>
-              <span className="font-bold font-mono tabular-nums text-[#111814]">{bill.billNo}</span>
+              <span className="font-bold font-mono tabular-nums text-[#111814]">{currentBill.billNo}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-[#4B554E]">{t.dateLabel}:</span>
               <span className="font-medium tabular-nums text-[#111814]">
-                {formatNptDateTime(bill.createdAt)}
+                {formatNptDateTime(currentBill.createdAt)}
               </span>
             </div>
             <div className="flex justify-between">
               <span className="text-[#4B554E]">{t.paymentLabel}:</span>
-              <span className="font-bold text-[#14532D]">{bill.paymentType}</span>
+              <span className="font-bold text-[#14532D]">{currentBill.paymentType}</span>
             </div>
-            {(bill.customerName || bill.customerMobile) && (
+            {(currentBill.customerName || currentBill.customerMobile) && (
               <div className="flex justify-between">
                 <span className="text-[#4B554E]">{t.customerLabel}:</span>
                 <span className="font-semibold text-[#111814] text-right">
-                  {[bill.customerName, bill.customerMobile].filter(Boolean).join(' · ')}
+                  {[currentBill.customerName, currentBill.customerMobile].filter(Boolean).join(' · ')}
                 </span>
               </div>
             )}
           </div>
 
-          {bill.isCancelled && (
+          {currentBill.isCancelled && (
             <div className="my-3 p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold flex items-center gap-2">
               <Ban className="w-4 h-4 shrink-0" />
               <span>
-                {t.cancelledBadge}: {bill.cancelReason}
+                {t.cancelledBadge}: {currentBill.cancelReason}
               </span>
             </div>
           )}
@@ -170,22 +265,26 @@ export const BillModal: React.FC<{
               <div className="col-span-2 text-right">{t.amountCol}</div>
             </div>
             <div className="space-y-2">
-              {items.map((item) => (
-                <div key={item.id} className="grid grid-cols-12 items-start text-xs gap-1">
-                  <div className="col-span-6 font-medium text-[#111814] leading-snug">
-                    {item.productName}
+              {loadingItems && items.length === 0 ? (
+                <div className="text-xs text-[#4B554E] py-2 text-center">Loading items...</div>
+              ) : (
+                items.map((item) => (
+                  <div key={item.id} className="grid grid-cols-12 items-start text-xs gap-1">
+                    <div className="col-span-6 font-medium text-[#111814] leading-snug">
+                      {item.productName}
+                    </div>
+                    <div className="col-span-2 text-right font-mono tabular-nums text-[#4B554E]">
+                      {item.qty}
+                    </div>
+                    <div className="col-span-2 text-right font-mono tabular-nums text-[#4B554E]">
+                      {formatNPR(item.ratePaisa, false)}
+                    </div>
+                    <div className="col-span-2 text-right font-mono tabular-nums font-bold text-[#111814]">
+                      {formatNPR(item.amountPaisa, false)}
+                    </div>
                   </div>
-                  <div className="col-span-2 text-right font-mono tabular-nums text-[#4B554E]">
-                    {item.qty}
-                  </div>
-                  <div className="col-span-2 text-right font-mono tabular-nums text-[#4B554E]">
-                    {formatNPR(item.ratePaisa, false)}
-                  </div>
-                  <div className="col-span-2 text-right font-mono tabular-nums font-bold text-[#111814]">
-                    {formatNPR(item.amountPaisa, false)}
-                  </div>
-                </div>
-              ))}
+                ))
+              )}
             </div>
           </div>
 
@@ -194,14 +293,57 @@ export const BillModal: React.FC<{
             <span className="font-bold text-base text-[#111814]">{t.totalLabel}</span>
             <span
               className={`text-xl font-extrabold font-mono tabular-nums ${
-                bill.isCancelled ? 'line-through text-neutral-400' : 'text-[#14532D]'
+                currentBill.isCancelled ? 'line-through text-neutral-400' : 'text-[#14532D]'
               }`}
             >
-              {formatNPR(bill.totalPaisa)}
+              {formatNPR(currentBill.totalPaisa)}
             </span>
           </div>
 
-          {cashSummary && !bill.isCancelled && (
+          {paymentState.hasPartialHistory && !currentBill.isCancelled && (
+            <div className="mt-2.5 pt-2.5 border-t border-dashed border-neutral-300 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-[#4B554E] font-medium">
+                  {t.paidLabel} ({paymentState.paidVia}):
+                </span>
+                <span className="font-bold font-mono tabular-nums text-[#14532D]">
+                  {formatNPR(paymentState.paidPaisa)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-[#111814]">{t.udhaarBakiLabel}:</span>
+                {paymentState.duePaisa > 0 ? (
+                  <span className="font-extrabold font-mono tabular-nums text-sm text-[#DC2626]">
+                    {formatNPR(paymentState.duePaisa)}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 font-bold text-[#15803D]">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>{t.paidBadge}</span>
+                  </span>
+                )}
+              </div>
+              {billPayments.length > 0 && (
+                <div className="pt-2 border-t border-neutral-200/70 space-y-1">
+                  <div className="text-[11px] font-bold text-[#4B554E] uppercase tracking-wide">
+                    {t.billPaymentHistory}
+                  </div>
+                  {billPayments.map((p) => (
+                    <div key={p.id} className="flex items-center justify-between text-[11px]">
+                      <span className="text-[#4B554E] tabular-nums">
+                        {formatNptDateTime(p.createdAt)} · {p.paymentType}
+                      </span>
+                      <span className="font-bold font-mono tabular-nums text-[#15803D]">
+                        +{formatNPR(p.amountPaisa)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {cashSummary && !currentBill.isCancelled && (
             <div className="mt-2.5 pt-2.5 border-t border-dashed border-neutral-300 space-y-1 text-xs">
               <div className="flex justify-between">
                 <span className="text-[#4B554E]">{t.cashReceivedLabel}:</span>
@@ -219,6 +361,92 @@ export const BillModal: React.FC<{
           )}
         </div>
 
+        {/* Add Remaining Payment / Settle Bill */}
+        {canSettle && !showPayForm && (
+          <button
+            type="button"
+            data-testid="bill-pay-remaining-btn"
+            onClick={() => {
+              setPayAmount(String(paisaToRupeesNumber(paymentState.duePaisa)));
+              setPayMethod('Cash');
+              setPayNote('');
+              setShowPayForm(true);
+            }}
+            className="w-full min-h-[50px] rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[#92400E] font-bold text-sm flex items-center justify-center gap-2 transition"
+          >
+            <Wallet className="w-4 h-4" />
+            <span>
+              {t.payRemainingBtn} ({formatNPR(paymentState.duePaisa)})
+            </span>
+          </button>
+        )}
+
+        {canSettle && showPayForm && (
+          <form
+            onSubmit={handleSettleSubmit}
+            className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-[#92400E]">
+                {t.payRemainingBtn} ({t.udhaarBakiLabel}: {formatNPR(paymentState.duePaisa)})
+              </span>
+            </div>
+            <input
+              type="number"
+              inputMode="decimal"
+              step="0.01"
+              min="0.01"
+              max={String(paisaToRupeesNumber(paymentState.duePaisa))}
+              required
+              data-testid="bill-settle-amount"
+              value={payAmount}
+              onChange={(e) => setPayAmount(e.target.value)}
+              placeholder={t.jamaAmount}
+              className="w-full min-h-[46px] px-3.5 rounded-lg bg-white border border-amber-300 font-extrabold font-mono tabular-nums text-base text-[#111814]"
+            />
+            <div className="grid grid-cols-3 gap-2">
+              {(['Cash', 'eSewa', 'Khalti'] as Array<Exclude<PaymentType, 'Udhaar'>>).map((pt) => (
+                <button
+                  key={pt}
+                  type="button"
+                  onClick={() => setPayMethod(pt)}
+                  className={`min-h-[40px] rounded-lg border text-xs font-bold transition ${
+                    payMethod === pt
+                      ? 'bg-[#14532D] text-white border-[#14532D]'
+                      : 'bg-white text-[#111814] border-black/10'
+                  }`}
+                >
+                  {pt}
+                </button>
+              ))}
+            </div>
+            <input
+              type="text"
+              value={payNote}
+              onChange={(e) => setPayNote(e.target.value)}
+              placeholder={t.jamaNote}
+              className="w-full min-h-[42px] px-3 rounded-lg bg-white border border-black/15 text-sm"
+            />
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setShowPayForm(false)}
+                className="flex-1 min-h-[44px] rounded-lg bg-white border border-neutral-300 text-sm font-semibold text-[#111814]"
+              >
+                {t.close}
+              </button>
+              <button
+                type="submit"
+                disabled={savingPay}
+                data-testid="bill-settle-submit"
+                className="flex-1 min-h-[44px] rounded-lg bg-[#14532D] text-white text-sm font-bold disabled:opacity-60"
+              >
+                {t.saveJama}
+              </button>
+            </div>
+          </form>
+        )}
+
         {/* Action Buttons */}
         <div className="grid grid-cols-2 gap-3">
           <a
@@ -234,7 +462,7 @@ export const BillModal: React.FC<{
           {isClientStandalone ? (
             <button
               type="button"
-              onClick={() => printBillInvoice(shop, bill)}
+              onClick={() => printBillInvoice(shop, currentBill)}
               className="min-h-[52px] px-4 rounded-xl bg-[#14532D] hover:bg-[#0F4022] text-white font-bold text-sm flex items-center justify-center gap-2 transition text-center"
             >
               <FileText className="w-5 h-5 shrink-0" />

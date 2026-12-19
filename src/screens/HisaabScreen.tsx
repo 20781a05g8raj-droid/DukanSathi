@@ -10,7 +10,7 @@ import {
 import { api, type BillDTO, type ShopDTO } from '../lib/api';
 import { getTranslations } from '../lib/i18n';
 import { computeLocalDailyReport, computeLocalMonthlyReport } from '../lib/localReports';
-import { formatNPR } from '../lib/money';
+import { formatNPR, resolveBillPaymentState } from '../lib/money';
 import { printDailyReport, printMonthlyReport } from '../lib/printableReports';
 import { syncEngine, useSyncSnapshot } from '../lib/syncEngine';
 import {
@@ -192,7 +192,9 @@ export const HisaabScreen: React.FC<{
 
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <div className="text-xs font-semibold text-[#4B554E]">{t.todaySale}</div>
+                <div className="text-xs font-semibold text-[#4B554E]">
+                  {t.todaySale} ({t.receivedSaleLabel})
+                </div>
                 <div className="text-[clamp(1.25rem,5vw,1.875rem)] font-extrabold font-mono tabular-nums text-[#111814] mt-0.5 whitespace-nowrap">
                   {formatNPR(r.totalSalePaisa)}
                 </div>
@@ -224,9 +226,9 @@ export const HisaabScreen: React.FC<{
                   {formatNPR(r.split.Khalti)}
                 </div>
               </div>
-              <div className="p-2.5 rounded-xl bg-[#F7F7F4]">
-                <div className="text-[#4B554E] font-medium">{t.udhaar}</div>
-                <div className="font-bold font-mono tabular-nums text-sm mt-0.5 whitespace-nowrap">
+              <div className={`p-2.5 rounded-xl ${r.split.Udhaar > 0 ? 'bg-amber-50 border border-amber-200' : 'bg-[#F7F7F4]'}`}>
+                <div className="text-[#92400E] font-medium">{t.udhaarBakiLabel}</div>
+                <div className={`font-bold font-mono tabular-nums text-sm mt-0.5 whitespace-nowrap ${r.split.Udhaar > 0 ? 'text-[#DC2626]' : ''}`}>
                   {formatNPR(r.split.Udhaar)}
                 </div>
               </div>
@@ -308,6 +310,29 @@ export const HisaabScreen: React.FC<{
                             {t.recordOnlyBadge}
                           </span>
                         )}
+                        {!bill.isCancelled && (() => {
+                          const ps = resolveBillPaymentState(bill);
+                          if (!ps.hasPartialHistory) return null;
+                          if (ps.duePaisa === 0) {
+                            return (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-[#15803D] border border-emerald-200 text-[11px] font-bold">
+                                {t.paidBadge}
+                              </span>
+                            );
+                          }
+                          if (ps.status === 'partial') {
+                            return (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-50 text-[#B45309] border border-amber-200 text-[11px] font-bold tabular-nums">
+                                {t.partialBadge} · {formatNPR(ps.duePaisa)}
+                              </span>
+                            );
+                          }
+                          return (
+                            <span className="px-1.5 py-0.5 rounded bg-red-50 text-[#DC2626] border border-red-200 text-[11px] font-bold tabular-nums">
+                              {t.udhaarBakiLabel}: {formatNPR(ps.duePaisa)}
+                            </span>
+                          );
+                        })()}
                         {bill.isCancelled && (
                           <span className="text-xs font-bold text-[#DC2626]">
                             · {t.cancelledBadge}
@@ -393,7 +418,9 @@ export const HisaabScreen: React.FC<{
 
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <div className="text-xs font-semibold text-[#4B554E]">{t.monthlySale}</div>
+                <div className="text-xs font-semibold text-[#4B554E]">
+                  {t.monthlySale} ({t.receivedSaleLabel})
+                </div>
                 <div className="text-[clamp(1.25rem,5vw,1.875rem)] font-extrabold font-mono tabular-nums text-[#111814] mt-0.5 whitespace-nowrap">
                   {formatNPR(m.totalSalePaisa)}
                 </div>
@@ -425,9 +452,9 @@ export const HisaabScreen: React.FC<{
                   {formatNPR(m.split.Khalti)}
                 </div>
               </div>
-              <div className="p-2.5 rounded-xl bg-[#F7F7F4]">
-                <div className="text-[#4B554E] font-medium">{t.udhaar}</div>
-                <div className="font-bold font-mono tabular-nums text-sm mt-0.5 whitespace-nowrap">
+              <div className={`p-2.5 rounded-xl ${m.split.Udhaar > 0 ? 'bg-amber-50 border border-amber-200' : 'bg-[#F7F7F4]'}`}>
+                <div className="text-[#92400E] font-medium">{t.udhaarBakiLabel}</div>
+                <div className={`font-bold font-mono tabular-nums text-sm mt-0.5 whitespace-nowrap ${m.split.Udhaar > 0 ? 'text-[#DC2626]' : ''}`}>
                   {formatNPR(m.split.Udhaar)}
                 </div>
               </div>
@@ -560,6 +587,10 @@ export const HisaabScreen: React.FC<{
         onBillCancelled={(updated) => {
           setActiveBill(updated);
           void syncEngine.syncNow();
+          onReportMutated();
+        }}
+        onBillUpdated={(updated) => {
+          setActiveBill(updated);
           onReportMutated();
         }}
         onNotify={onNotify}

@@ -1,5 +1,23 @@
 import React, { useEffect, useState } from 'react';
-import { Download, Package, WifiOff, X } from 'lucide-react';
+import {
+  Candy,
+  Coffee,
+  Cookie,
+  CupSoda,
+  Download,
+  Droplets,
+  Egg,
+  Flame,
+  HeartPulse,
+  Milk,
+  Package,
+  Sparkles,
+  SprayCan,
+  Wheat,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import { getProductAvatarStyle, type ProductAvatarCategory } from '../lib/productAvatar';
 import { useOnlineStatus, usePWAInstall } from '../lib/pwa';
 
 export const BottomSheet: React.FC<{
@@ -52,11 +70,44 @@ export const BottomSheet: React.FC<{
   );
 };
 
+function renderCategoryIcon(category: ProductAvatarCategory, className: string) {
+  switch (category) {
+    case 'grain':
+      return <Wheat className={className} strokeWidth={1.9} />;
+    case 'dairy':
+      return <Milk className={className} strokeWidth={1.9} />;
+    case 'oil':
+      return <Droplets className={className} strokeWidth={1.9} />;
+    case 'drink':
+      return <CupSoda className={className} strokeWidth={1.9} />;
+    case 'tea':
+      return <Coffee className={className} strokeWidth={1.9} />;
+    case 'snack':
+      return <Cookie className={className} strokeWidth={1.9} />;
+    case 'soap':
+      return <SprayCan className={className} strokeWidth={1.9} />;
+    case 'spice':
+      return <Flame className={className} strokeWidth={1.9} />;
+    case 'sweet':
+      return <Candy className={className} strokeWidth={1.9} />;
+    case 'health':
+      return <HeartPulse className={className} strokeWidth={1.9} />;
+    case 'care':
+      return <Sparkles className={className} strokeWidth={1.9} />;
+    case 'egg':
+      return <Egg className={className} strokeWidth={1.9} />;
+    default:
+      return <Package className={className} strokeWidth={1.8} />;
+  }
+}
+
 export const ProductThumb: React.FC<{
   src: string | null;
   alt: string;
+  company?: string;
+  unit?: string;
   className?: string;
-}> = ({ src, alt, className = 'w-full h-28' }) => {
+}> = ({ src, alt, company, unit, className = 'w-full h-28' }) => {
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -64,11 +115,27 @@ export const ProductThumb: React.FC<{
   }, [src]);
 
   if (!src || failed) {
+    const avatar = getProductAvatarStyle(alt, company, unit);
+    const isCompact = /\bw-(1[0-9]|20)\b/.test(className);
     return (
       <div
-        className={`${className} rounded-xl bg-[#F1F1EC] border border-black/5 flex flex-col items-center justify-center text-[#14532D]/60 select-none`}
+        aria-label={`${alt} auto logo`}
+        className={`${className} rounded-xl border ${avatar.bgClass} ${avatar.ringClass} ${avatar.textClass} flex flex-col items-center justify-center gap-1 select-none overflow-hidden px-1`}
       >
-        <Package className="w-7 h-7" strokeWidth={1.75} />
+        <div
+          className={`${
+            isCompact ? 'w-8 h-8 rounded-lg' : 'w-10 h-10 rounded-xl'
+          } ${avatar.iconBgClass} flex items-center justify-center shrink-0`}
+        >
+          {renderCategoryIcon(avatar.category, isCompact ? 'w-4 h-4' : 'w-5 h-5')}
+        </div>
+        <span
+          className={`${
+            isCompact ? 'text-[11px]' : 'text-xs'
+          } font-extrabold tracking-wide leading-none opacity-90`}
+        >
+          {avatar.initials}
+        </span>
       </div>
     );
   }

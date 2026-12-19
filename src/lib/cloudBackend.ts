@@ -138,6 +138,10 @@ function mapProductDoc(d: DocumentData, fallbackId: number, localShopId: number)
 }
 
 function mapBillDoc(d: DocumentData, fallbackId: number, localShopId: number, items?: BillItemDTO[]): BillDTO {
+  const paidPaymentType =
+    d.paidPaymentType === 'eSewa' || d.paidPaymentType === 'Khalti' || d.paidPaymentType === 'Cash'
+      ? (d.paidPaymentType as Exclude<PaymentType, 'Udhaar'>)
+      : undefined;
   return {
     id: typeof d.localId === 'number' ? d.localId : fallbackId,
     shopId: localShopId,
@@ -151,6 +155,9 @@ function mapBillDoc(d: DocumentData, fallbackId: number, localShopId: number, it
       : 'Cash') as PaymentType,
     recordType: d.recordType === 'record' ? 'record' : 'bill',
     totalPaisa: Math.max(0, Math.round(Number(d.totalPaisa ?? 0))),
+    ...(typeof d.paidPaisa === 'number' ? { paidPaisa: Math.max(0, Math.round(d.paidPaisa)) } : {}),
+    ...(typeof d.duePaisa === 'number' ? { duePaisa: Math.max(0, Math.round(d.duePaisa)) } : {}),
+    ...(paidPaymentType ? { paidPaymentType } : {}),
     profitPaisa: Math.round(Number(d.profitPaisa ?? 0)),
     createdAt: toIsoString(d.createdAt),
     isCancelled: Boolean(d.isCancelled),
@@ -408,21 +415,67 @@ export async function resolveCloudSession(
 
 // ==================== SHOPKEEPER FIRESTORE SYNC ====================
 
+export async function fetchCloudBillItems(params: {
+  shopDocId: string;
+  ownerUid: string;
+  billLocalId: number;
+  isAdmin?: boolean;
+}): Promise<BillItemDTO[]> {
+  const { shopDocId, ownerUid, billLocalId, isAdmin } = params;
+  const scopeFilter = isAdmin ? [] : [where('ownerUid', '==', ownerUid)];
+  const bSnap = await getDocs(
+    query(
+      collection(db, 'shops', shopDocId, 'bills'),
+      ...scopeFilter,
+      where('localId', '==', billLocalId),
+      limit(1)
+    )
+  );
+  if (bSnap.empty) return [];
+  const itSnap = await getDocs(
+    query(collection(db, 'shops', shopDocId, 'bills', bSnap.docs[0].id, 'items'), ...scopeFilter, limit(50))
+  );
+  return itSnap.docs.map((itDoc, j) => {
+    const it = itDoc.data();
+    return {
+      id: j + 1,
+      productId: Number(it.productId ?? 0),
+      productName: String(it.productName ?? 'Item'),
+      unit: String(it.unit ?? 'piece'),
+      qty: Number(it.qty ?? 1),
+      ratePaisa: Number(it.ratePaisa ?? 0),
+      costRatePaisa: Number(it.costRatePaisa ?? 0),
+      amountPaisa: Number(it.amountPaisa ?? 0),
+      profitPaisa: Number(it.profitPaisa ?? 0),
+    };
+  });
+}
+
 export async function pullCloudShopSnapshot(params: {
   shopDocId: string;
   ownerUid: string;
   localShopId: number;
   isAdmin?: boolean;
+  existingBills?: BillDTO[];
 }): Promise<{ shop: ShopDTO; snapshot: ShopOfflineSnapshot }> {
-  const { shopDocId, ownerUid, localShopId, isAdmin } = params;
+  const { shopDocId, ownerUid, localShopId, isAdmin, existingBills } = params;
   const nowIso = new Date().toISOString();
 
-  let shopSnap;
+  const scopeFilter = isAdmin ? [] : [where('ownerUid', '==', ownerUid)];
+
+  let shopSnap, prodDocs, billDocs, custDocs, entryDocs;
   try {
-    shopSnap = await getDoc(doc(db, 'shops', shopDocId));
+    [shopSnap, prodDocs, billDocs, custDocs, entryDocs] = await Promise.all([
+      getDoc(doc(db, 'shops', shopDocId)),
+      getDocs(query(collection(db, 'shops', shopDocId, 'products'), ...scopeFilter, limit(250))),
+      getDocs(query(collection(db, 'shops', shopDocId, 'bills'), ...scopeFilter, limit(150))),
+      getDocs(query(collection(db, 'shops', shopDocId, 'customers'), ...scopeFilter, limit(250))),
+      getDocs(query(collection(db, 'shops', shopDocId, 'udhaarEntries'), ...scopeFilter, limit(300))),
+    ]);
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `shops/${shopDocId}`);
+    handleFirestoreError(error, OperationType.LIST, `shops/${shopDocId}/*`);
   }
+
   const shop = shopSnap.exists() ? mapShopDoc(shopDocId, shopSnap.data()) : {
     id: localShopId,
     name: 'My Shop',
@@ -436,29 +489,50 @@ export async function pullCloudShopSnapshot(params: {
     language: 'ne' as Language,
   };
 
-  const scopeFilter = isAdmin ? [] : [where('ownerUid', '==', ownerUid)];
-
-  let prodDocs, billDocs, custDocs, entryDocs;
-  try {
-    [prodDocs, billDocs, custDocs, entryDocs] = await Promise.all([
-      getDocs(query(collection(db, 'shops', shopDocId, 'products'), ...scopeFilter, limit(250))),
-      getDocs(query(collection(db, 'shops', shopDocId, 'bills'), ...scopeFilter, limit(150))),
-      getDocs(query(collection(db, 'shops', shopDocId, 'customers'), ...scopeFilter, limit(250))),
-      getDocs(query(collection(db, 'shops', shopDocId, 'udhaarEntries'), ...scopeFilter, limit(300))),
-    ]);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, `shops/${shopDocId}/*`);
-  }
-
   const products: ProductDTO[] = prodDocs.docs
     .map((d, i) => mapProductDoc(d.data(), i + 1, shop.id))
     .filter((p) => p.isActive)
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  // Fetch line items for the most recent 60 bills so offline receipts & print work instantly
+  // Build cache map of already-loaded bill items to avoid N+1 Firestore reads on every sync
+  const cachedItemsByBillNo = new Map<string, BillItemDTO[]>();
+  const cachedItemsById = new Map<number, BillItemDTO[]>();
+  if (existingBills) {
+    for (const eb of existingBills) {
+      if (eb.items && eb.items.length > 0) {
+        if (eb.billNo) cachedItemsByBillNo.set(eb.billNo, eb.items);
+        if (eb.id > 0) cachedItemsById.set(eb.id, eb.items);
+      }
+    }
+  }
+
+  // Sort bill docs newest-first before deciding which uncached recent bills to hydrate
+  const sortedBillDocs = [...billDocs.docs].sort((a, b) => {
+    const aIso = toIsoString(a.data().createdAt);
+    const bIso = toIsoString(b.data().createdAt);
+    return aIso < bIso ? 1 : aIso > bIso ? -1 : 0;
+  });
+
+  // Only fetch items subcollection for up to 15 newest bills that are missing cached items
+  let fetchBudget = 15;
   const billsWithItems: BillDTO[] = await Promise.all(
-    billDocs.docs.slice(0, 60).map(async (bDoc, i) => {
+    sortedBillDocs.map(async (bDoc, i) => {
       const bd = bDoc.data();
+      const billNo = String(bd.billNo ?? '');
+      const localId = typeof bd.localId === 'number' ? bd.localId : i + 1;
+      const cached =
+        (billNo && cachedItemsByBillNo.get(billNo)) ||
+        cachedItemsById.get(localId);
+
+      if (cached && cached.length > 0) {
+        return mapBillDoc(bd, i + 1, shop.id, cached);
+      }
+
+      if (fetchBudget <= 0) {
+        return mapBillDoc(bd, i + 1, shop.id, []);
+      }
+      fetchBudget -= 1;
+
       let items: BillItemDTO[] = [];
       try {
         const itSnap = await getDocs(
@@ -484,10 +558,6 @@ export async function pullCloudShopSnapshot(params: {
       return mapBillDoc(bd, i + 1, shop.id, items);
     })
   );
-
-  for (let i = 60; i < billDocs.docs.length; i++) {
-    billsWithItems.push(mapBillDoc(billDocs.docs[i].data(), i + 1, shop.id, []));
-  }
   billsWithItems.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : b.id - a.id));
 
   const customers: LocalCustomerRecord[] = custDocs.docs.map((d, i) => {
@@ -732,6 +802,23 @@ export async function pushCloudSyncOperations(params: {
           });
         }
 
+        const safeTotalPaisa = Math.max(0, Math.round(totalPaisa));
+        const rawPaidParam =
+          typeof payload.paidPaisa === 'number' && Number.isFinite(payload.paidPaisa)
+            ? Math.round(payload.paidPaisa)
+            : 0;
+        const paidPaymentType: Exclude<PaymentType, 'Udhaar'> =
+          payload.paidPaymentType === 'eSewa' || payload.paidPaymentType === 'Khalti'
+            ? payload.paidPaymentType
+            : paymentType === 'eSewa' || paymentType === 'Khalti'
+              ? paymentType
+              : 'Cash';
+        const billPaidPaisa =
+          paymentType === 'Udhaar'
+            ? Math.min(safeTotalPaisa, Math.max(0, rawPaidParam))
+            : safeTotalPaisa;
+        const billDuePaisa = Math.max(0, safeTotalPaisa - billPaidPaisa);
+
         batch.set(billRef, {
           ownerUid,
           localId: localBillId,
@@ -741,7 +828,10 @@ export async function pushCloudSyncOperations(params: {
           customerMobile,
           paymentType,
           recordType,
-          totalPaisa: Math.max(0, Math.round(totalPaisa)),
+          totalPaisa: safeTotalPaisa,
+          paidPaisa: billPaidPaisa,
+          duePaisa: billDuePaisa,
+          paidPaymentType,
           profitPaisa: Math.round(profitPaisa),
           isCancelled: false,
           cancelReason: '',
@@ -753,7 +843,7 @@ export async function pushCloudSyncOperations(params: {
           batch.set(doc(db, 'shops', shopDocId, 'bills', billId, 'items', it.id), it.data);
         }
 
-        if (paymentType === 'Udhaar' && customerMobile) {
+        if (paymentType === 'Udhaar' && customerMobile && billDuePaisa > 0) {
           let custLocalId = customerByMobile.get(customerMobile)?.id;
           const custSnap = await getDocs(
             query(
@@ -766,7 +856,7 @@ export async function pushCloudSyncOperations(params: {
           if (!custSnap.empty) {
             const cDoc = custSnap.docs[0];
             custLocalId = Number(cDoc.data().localId ?? custLocalId ?? makeNumericId());
-            const nextBal = Math.round(Number(cDoc.data().balancePaisa ?? 0) + totalPaisa);
+            const nextBal = Math.round(Number(cDoc.data().balancePaisa ?? 0) + billDuePaisa);
             batch.update(cDoc.ref, {
               name: customerName || String(cDoc.data().name ?? customerMobile),
               balancePaisa: nextBal,
@@ -781,7 +871,7 @@ export async function pushCloudSyncOperations(params: {
               localId: custLocalId,
               name: customerName || customerMobile,
               mobile: customerMobile,
-              balancePaisa: Math.round(totalPaisa),
+              balancePaisa: billDuePaisa,
               lastEntryDate: op.nptDate,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
@@ -794,6 +884,10 @@ export async function pushCloudSyncOperations(params: {
             });
           }
 
+          const entryNote =
+            billPaidPaisa > 0
+              ? `Bill ${billNo} (Paid ${Math.round(billPaidPaisa / 100)} / ${Math.round(safeTotalPaisa / 100)})`
+              : `Bill ${billNo}`;
           const entryRef = doc(db, 'shops', shopDocId, 'udhaarEntries', safeId('entry', op.clientUuid));
           batch.set(entryRef, {
             ownerUid,
@@ -802,9 +896,9 @@ export async function pushCloudSyncOperations(params: {
             billId: localBillId,
             billNo,
             type: 'liya',
-            amountPaisa: Math.max(1, Math.round(totalPaisa)),
+            amountPaisa: Math.max(1, billDuePaisa),
             paymentType: 'Udhaar',
-            note: clip(`Bill ${billNo}`, 240),
+            note: clip(entryNote, 240),
             nptDate: op.nptDate,
             createdAt: serverTimestamp(),
           });
@@ -819,8 +913,19 @@ export async function pushCloudSyncOperations(params: {
         if (amountPaisa <= 0) throw new Error('Invalid jama amount.');
         const paymentType = (['Cash', 'eSewa', 'Khalti'].includes(String(payload.paymentType))
           ? payload.paymentType
-          : 'Cash') as PaymentType;
-        const note = clip(String(payload.note ?? 'Jama repayment'), 240);
+          : 'Cash') as Exclude<PaymentType, 'Udhaar'>;
+        const linkedBillId =
+          typeof payload.billId === 'number' && Number.isInteger(payload.billId) && payload.billId > 0
+            ? payload.billId
+            : null;
+        const linkedBillNo =
+          typeof payload.billNo === 'string' && payload.billNo.trim()
+            ? clip(payload.billNo, 48)
+            : null;
+        const note = clip(
+          String(payload.note ?? (linkedBillNo ? `Payment for Bill ${linkedBillNo}` : 'Jama repayment')),
+          240
+        );
 
         const custSnap = await getDocs(
           query(
@@ -843,10 +948,54 @@ export async function pushCloudSyncOperations(params: {
           });
         }
 
+        // Apply repayment directly onto the linked bill if specified
+        if (linkedBillId || linkedBillNo) {
+          const billQuery = linkedBillId
+            ? query(
+                collection(db, 'shops', shopDocId, 'bills'),
+                where('ownerUid', '==', ownerUid),
+                where('localId', '==', linkedBillId),
+                limit(1)
+              )
+            : query(
+                collection(db, 'shops', shopDocId, 'bills'),
+                where('ownerUid', '==', ownerUid),
+                where('billNo', '==', linkedBillNo),
+                limit(1)
+              );
+          const billSnap = await getDocs(billQuery);
+          if (!billSnap.empty) {
+            const bDoc = billSnap.docs[0];
+            const bd = bDoc.data();
+            if (!bd.isCancelled) {
+              const bTotal = Math.max(0, Math.round(Number(bd.totalPaisa ?? 0)));
+              const curPaid =
+                typeof bd.paidPaisa === 'number'
+                  ? Math.max(0, Math.round(bd.paidPaisa))
+                  : bd.paymentType === 'Udhaar'
+                    ? 0
+                    : bTotal;
+              const nextPaid = Math.min(bTotal, curPaid + amountPaisa);
+              const nextDue = Math.max(0, bTotal - nextPaid);
+              batch.update(bDoc.ref, {
+                paidPaisa: nextPaid,
+                duePaisa: nextDue,
+                paidPaymentType:
+                  bd.paidPaymentType === 'eSewa' || bd.paidPaymentType === 'Khalti' || bd.paidPaymentType === 'Cash'
+                    ? bd.paidPaymentType
+                    : paymentType,
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+        }
+
         batch.set(doc(db, 'shops', shopDocId, 'udhaarEntries', safeId('entry', op.clientUuid)), {
           ownerUid,
           localId: makeNumericId(),
           customerId: Math.trunc(custLocalId),
+          ...(linkedBillId ? { billId: linkedBillId } : {}),
+          ...(linkedBillNo ? { billNo: linkedBillNo } : {}),
           type: 'jama',
           amountPaisa,
           paymentType,
@@ -1036,10 +1185,16 @@ export async function adminListCloudShops(): Promise<{
         if (bd.isCancelled) continue;
         const bDate = String(bd.nptDate ?? '');
         const total = Number(bd.totalPaisa ?? 0);
+        const received =
+          typeof bd.paidPaisa === 'number'
+            ? Math.min(total, Math.max(0, Number(bd.paidPaisa)))
+            : bd.paymentType === 'Udhaar'
+              ? 0
+              : total;
         const profit = Number(bd.profitPaisa ?? 0);
-        if (bDate === today) todaySale += total;
+        if (bDate === today) todaySale += received;
         if (bDate.slice(0, 7) === month) {
-          monthSale += total;
+          monthSale += received;
           monthProfit += profit;
         }
       }

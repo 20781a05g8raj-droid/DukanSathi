@@ -23,7 +23,12 @@ import { DEMO_SHOP_ID } from './lib/demoSeed';
 import { isAuthorizedFirebaseUser, signOutFirebase, subscribeFirebaseAuth } from './lib/firebase';
 import { getTranslations } from './lib/i18n';
 import { computeLocalDashboard } from './lib/localReports';
-import { clearCachedAuthSession, getCachedAuthSession, saveCachedAuthSession } from './lib/offlineDb';
+import {
+  clearCachedAuthSession,
+  getCachedAuthSession,
+  getCachedAuthSessionSync,
+  saveCachedAuthSession,
+} from './lib/offlineDb';
 import { registerServiceWorker } from './lib/pwa';
 import { syncEngine, useSyncSnapshot } from './lib/syncEngine';
 import {
@@ -98,31 +103,38 @@ export default function App() {
   );
 
   const checkSession = useCallback(async () => {
-    setBooting(true);
-    const cachedAuth = await getCachedAuthSession();
+    const syncCached = getCachedAuthSessionSync();
+    const cachedAuth = syncCached ?? (await getCachedAuthSession());
 
     // Clear any previously cached Demo Shop session so users land cleanly on real login
     if (cachedAuth?.user && cachedAuth.shop && cachedAuth.shop.id === DEMO_SHOP_ID) {
       await clearCachedAuthSession();
     }
 
-    // Instant offline boot if shopkeeper already signed in earlier
-    if (
-      typeof navigator !== 'undefined' &&
-      !navigator.onLine &&
+    const validCachedShop =
       cachedAuth?.user &&
       cachedAuth.user.role !== 'admin' &&
-      cachedAuth.shop
-    ) {
-      setUser(cachedAuth.user);
-      setShop(cachedAuth.shop);
-      if (cachedAuth.shop.language) setLang(cachedAuth.shop.language);
-      await hydrateShopWorkspace(cachedAuth.shop.id);
+      cachedAuth.shop &&
+      cachedAuth.shop.id !== DEMO_SHOP_ID
+        ? cachedAuth
+        : null;
+
+    // Instant stale-while-revalidate boot: render shop workspace immediately from local cache
+    if (validCachedShop && validCachedShop.shop) {
+      setUser(validCachedShop.user);
+      setShop(validCachedShop.shop);
+      if (validCachedShop.shop.language) setLang(validCachedShop.shop.language);
       setBooting(false);
-      return;
+      // Local IndexedDB read returns instantly and does not block on network
+      await hydrateShopWorkspace(validCachedShop.shop.id);
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return;
+      }
+    } else {
+      setBooting(true);
     }
 
-    // Wait once for Firebase Auth to restore signed-in Google user (primary path for Vercel)
+    // Revalidate Firebase Auth (in background if already showing cached shop)
     let authSettled = false;
     const unsubscribe = subscribeFirebaseAuth(async (fbUser) => {
       if (authSettled) return;
@@ -157,19 +169,38 @@ export default function App() {
             savedAt: new Date().toISOString(),
           });
           if (resolved.user.role !== 'admin' && resolved.shop && nextCtx) {
-            await hydrateShopWorkspace(resolved.shop.id, { cloudContext: nextCtx });
+            if (validCachedShop?.shop?.id === resolved.shop.id) {
+              syncEngine.setCloudContext(nextCtx);
+              void syncEngine.syncNow();
+            } else {
+              await hydrateShopWorkspace(resolved.shop.id, { cloudContext: nextCtx });
+            }
           }
           setBooting(false);
           return;
         } catch (err) {
           console.warn('Cloud session restore failed:', err);
-          // Fall through to legacy server check below if available
+          if (validCachedShop) {
+            setBooting(false);
+            return;
+          }
         }
       }
 
-      // Optional legacy local Express backend check (gracefully ignored if 404 on static Vercel host)
+      // If already booted from valid local shop cache and offline, keep workspace alive
+      if (validCachedShop && typeof navigator !== 'undefined' && !navigator.onLine) {
+        setBooting(false);
+        return;
+      }
+
+      // Optional legacy local Express backend check with fast 1.5s timeout so Vercel 404 never hangs boot
       try {
-        const s = await api.getSession();
+        const s = await Promise.race([
+          api.getSession(),
+          new Promise<never>((_, reject) =>
+            window.setTimeout(() => reject(new Error('Legacy session check timed out')), 1500)
+          ),
+        ]);
         setAdminClaimed(s.adminClaimed);
         setSupportPhone(s.supportPhone && !s.supportPhone.includes('9800000000') ? s.supportPhone : '9821863885');
         setBlockedReason(s.blockedReason);
@@ -184,7 +215,7 @@ export default function App() {
             shop: s.shop,
             savedAt: new Date().toISOString(),
           });
-          if (s.user.role !== 'admin' && s.shop) {
+          if (s.user.role !== 'admin' && s.shop && validCachedShop?.shop?.id !== s.shop.id) {
             await hydrateShopWorkspace(s.shop.id);
           }
         } else {
@@ -196,13 +227,16 @@ export default function App() {
           setIsCloudSession(false);
         }
       } catch {
-        // Static hosting (Vercel 404) or offline: show LoginScreen cleanly with zero errors
-        if (cachedAuth?.user && cachedAuth.user.role !== 'admin' && cachedAuth.shop && !navigator.onLine) {
-          setUser(cachedAuth.user);
-          setShop(cachedAuth.shop);
-          if (cachedAuth.shop.language) setLang(cachedAuth.shop.language);
-          await hydrateShopWorkspace(cachedAuth.shop.id);
-        } else {
+        // Static hosting (Vercel 404) or offline: keep cached shop if offline, else show LoginScreen cleanly
+        if (!validCachedShop) {
+          setUser(null);
+          setShop(null);
+          setCloudContext(null);
+          setIsCloudSession(false);
+        } else if (typeof navigator !== 'undefined' && navigator.onLine && !fbUser) {
+          // Signed out online with no legacy session: clear stale cache
+          await clearCachedAuthSession();
+          syncEngine.clearShop();
           setUser(null);
           setShop(null);
           setCloudContext(null);

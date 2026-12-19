@@ -5,6 +5,7 @@ import type { BillDTO, ProductDTO, ShopDTO } from '../lib/api';
 import { getTranslations } from '../lib/i18n';
 import {
   computeCashChangePaisa,
+  computePartialPaymentSplit,
   formatNPR,
   getQuickCashAmounts,
   paisaToRupeesNumber,
@@ -38,6 +39,8 @@ export const SellScreen: React.FC<{
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [paymentType, setPaymentType] = useState<PaymentType>('Cash');
   const [cashReceived, setCashReceived] = useState('');
+  const [paidNow, setPaidNow] = useState('');
+  const [paidVia, setPaidVia] = useState<Exclude<PaymentType, 'Udhaar'>>('Cash');
   const [customerName, setCustomerName] = useState('');
   const [customerMobile, setCustomerMobile] = useState('');
   const [saving, setSaving] = useState(false);
@@ -107,6 +110,21 @@ export const SellScreen: React.FC<{
     () => getQuickCashAmounts(cartTotalPaisa),
     [cartTotalPaisa]
   );
+  const partialSplit = useMemo(
+    () => computePartialPaymentSplit(cartTotalPaisa, paidNow),
+    [cartTotalPaisa, paidNow]
+  );
+  const isAutoPartialCash =
+    paymentType === 'Cash' &&
+    cashCalc.hasInput &&
+    cashCalc.receivedPaisa > 0 &&
+    cashCalc.shortPaisa > 0;
+  const isZeroCash =
+    paymentType === 'Cash' &&
+    cashCalc.hasInput &&
+    cashCalc.receivedPaisa === 0 &&
+    cartTotalPaisa > 0;
+  const requiresCustomer = paymentType === 'Udhaar' || isAutoPartialCash;
 
   const setProductQty = (product: ProductDTO, nextQty: number) => {
     if (nextQty <= 0) {
@@ -203,12 +221,31 @@ export const SellScreen: React.FC<{
   const submitSale = async (recordType: BillRecordType) => {
     if (cartList.length === 0 || saving) return;
 
-    if (paymentType === 'Udhaar') {
+    if (isZeroCash) {
+      onNotify(t.cashZeroHint, 'error');
+      return;
+    }
+
+    if (requiresCustomer) {
       if (!customerName.trim() || !customerMobile.trim()) {
         onNotify('Customer name and 10-digit mobile are required for Udhaar.', 'error');
         return;
       }
+      if (paymentType === 'Udhaar' && !partialSplit.isValid) {
+        onNotify(partialSplit.error || t.paidExceedsTotalError, 'error');
+        return;
+      }
     }
+
+    const effectivePaymentType: PaymentType = isAutoPartialCash ? 'Udhaar' : paymentType;
+    const effectivePaidPaisa = isAutoPartialCash
+      ? cashCalc.receivedPaisa
+      : paymentType === 'Udhaar'
+        ? partialSplit.paidPaisa
+        : undefined;
+    const effectivePaidVia: Exclude<PaymentType, 'Udhaar'> = isAutoPartialCash
+      ? 'Cash'
+      : paidVia;
 
     setSaving(true);
     try {
@@ -218,28 +255,45 @@ export const SellScreen: React.FC<{
           qty: c.qty,
           ...(c.customRatePaisa !== undefined ? { ratePaisa: c.customRatePaisa } : {}),
         })),
-        paymentType,
+        paymentType: effectivePaymentType,
         recordType,
         customerName: customerName.trim(),
         customerMobile: customerMobile.trim(),
+        ...(effectivePaymentType === 'Udhaar'
+          ? {
+              paidPaisa: effectivePaidPaisa ?? 0,
+              paidPaymentType: effectivePaidVia,
+            }
+          : {}),
       });
       const nextCashSummary =
         paymentType === 'Cash' && cashCalc.hasInput && cashCalc.shortPaisa === 0
           ? { receivedPaisa: cashCalc.receivedPaisa, changePaisa: cashCalc.changePaisa }
           : null;
+      const savedPartialDue = isAutoPartialCash ? cashCalc.shortPaisa : 0;
       setCart({});
       setCustomerName('');
       setCustomerMobile('');
       setCashReceived('');
+      setPaidNow('');
+      setPaidVia('Cash');
       setPaymentType('Cash');
       setCheckoutOpen(false);
       if (recordType === 'bill') {
         setLastCashSummary(nextCashSummary);
         setCreatedBill(bill);
-        onNotify(`Bill #${bill.billNo} saved!`);
+        onNotify(
+          savedPartialDue > 0
+            ? `Bill #${bill.billNo} saved (${formatNPR(savedPartialDue)} Udhaar Baki)!`
+            : `Bill #${bill.billNo} saved!`
+        );
       } else {
         setLastCashSummary(null);
-        onNotify(`${t.recordSavedToast} (#${bill.billNo})`);
+        onNotify(
+          savedPartialDue > 0
+            ? `${t.recordSavedToast} (#${bill.billNo} · ${formatNPR(savedPartialDue)} Baki)`
+            : `${t.recordSavedToast} (#${bill.billNo})`
+        );
       }
       onSaleCompleted();
     } catch (err) {
@@ -366,6 +420,8 @@ export const SellScreen: React.FC<{
                   <ProductThumb
                     src={product.photo}
                     alt={product.name}
+                    company={product.company}
+                    unit={product.unit}
                     className="w-full h-24 sm:h-28 mb-2.5"
                   />
                   <div className="font-bold text-sm text-[#111814] leading-snug line-clamp-2 min-h-[2.5rem]">
@@ -596,49 +652,7 @@ export const SellScreen: React.FC<{
             </div>
           </div>
 
-          {/* Customer Name & Mobile */}
-          <div className="space-y-3 pt-1">
-            <div
-              className={`text-xs font-bold ${
-                paymentType === 'Udhaar' ? 'text-[#B45309]' : 'text-[#4B554E]'
-              }`}
-            >
-              {paymentType === 'Udhaar' ? t.customerDetailsRequired : t.customerDetailsOptional}
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="sell-cust-name" className="sr-only">
-                  {t.customerName}
-                </label>
-                <input
-                  id="sell-cust-name"
-                  type="text"
-                  required={paymentType === 'Udhaar'}
-                  placeholder={t.customerName}
-                  value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
-                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px] text-[#111814] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
-                />
-              </div>
-              <div>
-                <label htmlFor="sell-cust-mobile" className="sr-only">
-                  {t.customerMobile}
-                </label>
-                <input
-                  id="sell-cust-mobile"
-                  type="tel"
-                  inputMode="tel"
-                  required={paymentType === 'Udhaar'}
-                  placeholder={t.customerMobile}
-                  value={customerMobile}
-                  onChange={(e) => setCustomerMobile(e.target.value)}
-                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px] font-mono tabular-nums text-[#111814] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Total + Save CTA */}
+          {/* Total + Payment Calc + Customer + Save CTA */}
           <div className="pt-2 border-t border-neutral-200 space-y-3">
             {cartDiscountPaisa > 0 && (
               <div className="flex items-center justify-between text-sm">
@@ -710,34 +724,208 @@ export const SellScreen: React.FC<{
                   </div>
                 )}
 
-                {cashCalc.hasInput && (
+                {isZeroCash && (
+                  <div
+                    data-testid="sell-cash-zero-hint"
+                    className="rounded-xl px-3.5 py-2.5 bg-amber-50 border border-amber-200 text-[#92400E] text-xs font-bold flex items-center justify-between gap-2"
+                  >
+                    <span>{t.cashZeroHint}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCashReceived('');
+                        setPaymentType('Udhaar');
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-[#B45309] text-white whitespace-nowrap"
+                    >
+                      {t.udhaar}
+                    </button>
+                  </div>
+                )}
+
+                {cashCalc.hasInput && !isZeroCash && (
                   <div
                     data-testid="sell-cash-result"
-                    className={`rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 border ${
-                      cashCalc.shortPaisa > 0
-                        ? 'bg-red-50 border-red-200 text-[#DC2626]'
+                    className={`rounded-xl px-3.5 py-2.5 border space-y-1 ${
+                      isAutoPartialCash
+                        ? 'bg-amber-50 border-amber-300 text-[#92400E]'
                         : 'bg-emerald-50 border-emerald-200 text-[#14532D]'
                     }`}
                   >
-                    <span className="text-xs sm:text-sm font-bold">
-                      {cashCalc.shortPaisa > 0 ? t.remainingShortLabel : t.changeToReturnLabel}
-                    </span>
-                    <span className="text-xl font-extrabold font-mono tabular-nums">
-                      {formatNPR(
-                        cashCalc.shortPaisa > 0 ? cashCalc.shortPaisa : cashCalc.changePaisa
-                      )}
-                    </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs sm:text-sm font-bold">
+                        {isAutoPartialCash ? t.shortToUdhaarLabel : t.changeToReturnLabel}
+                      </span>
+                      <span className="text-xl font-extrabold font-mono tabular-nums">
+                        {formatNPR(
+                          isAutoPartialCash ? cashCalc.shortPaisa : cashCalc.changePaisa
+                        )}
+                      </span>
+                    </div>
+                    {isAutoPartialCash && (
+                      <div className="text-[11px] font-semibold text-[#92400E]">
+                        {t.autoUdhaarHint}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
             )}
+
+            {paymentType === 'Udhaar' && (
+              <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200/80 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="sell-paid-now"
+                    className="text-xs sm:text-sm font-bold text-[#92400E]"
+                  >
+                    {t.paidNowLabel}
+                  </label>
+                  {paidNow && (
+                    <button
+                      type="button"
+                      onClick={() => setPaidNow('')}
+                      className="text-xs font-semibold text-[#92400E] hover:underline"
+                    >
+                      {t.close}
+                    </button>
+                  )}
+                </div>
+
+                <input
+                  id="sell-paid-now"
+                  data-testid="sell-paid-now"
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  step="any"
+                  placeholder={t.paidNowPlaceholder}
+                  value={paidNow}
+                  onChange={(e) => setPaidNow(e.target.value)}
+                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-white border border-amber-300 text-base font-extrabold font-mono tabular-nums text-[#111814] focus:outline-none focus:ring-2 focus:ring-[#B45309]"
+                />
+
+                {partialSplit.isValid && partialSplit.paidPaisa > 0 && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-[#92400E] mr-1">
+                      {t.paidViaLabel}:
+                    </span>
+                    {(['Cash', 'eSewa', 'Khalti'] as Array<Exclude<PaymentType, 'Udhaar'>>).map(
+                      (method) => (
+                        <button
+                          key={method}
+                          type="button"
+                          onClick={() => setPaidVia(method)}
+                          className={`min-h-[34px] px-3 rounded-lg text-xs font-bold border transition ${
+                            paidVia === method
+                              ? 'bg-[#14532D] text-white border-[#14532D]'
+                              : 'bg-white text-[#111814] border-black/10'
+                          }`}
+                        >
+                          {method}
+                        </button>
+                      )
+                    )}
+                  </div>
+                )}
+
+                {!partialSplit.isValid ? (
+                  <div className="text-xs font-bold text-[#DC2626]">
+                    {t.paidExceedsTotalError}
+                  </div>
+                ) : (
+                  <div
+                    data-testid="sell-partial-summary"
+                    className="grid grid-cols-2 gap-2 pt-1 text-xs"
+                  >
+                    <div className="rounded-xl bg-white/90 border border-black/10 px-3 py-2">
+                      <div className="text-[#4B554E] font-medium">{t.paidLabel}</div>
+                      <div className="font-extrabold font-mono tabular-nums text-sm text-[#14532D] mt-0.5">
+                        {formatNPR(partialSplit.paidPaisa)}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-white/90 border border-amber-300/70 px-3 py-2">
+                      <div className="text-[#92400E] font-medium">{t.udhaarBakiLabel}</div>
+                      <div className="font-extrabold font-mono tabular-nums text-sm text-[#DC2626] mt-0.5">
+                        {formatNPR(partialSplit.duePaisa)}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Customer Name & Mobile (placed right after payment split so it's immediately clear for auto-Udhaar) */}
+            <div
+              className={`space-y-2.5 p-3 rounded-2xl border transition ${
+                requiresCustomer
+                  ? 'bg-amber-50/70 border-amber-300'
+                  : 'bg-transparent border-transparent p-0'
+              }`}
+            >
+              <div
+                className={`text-xs font-bold ${
+                  requiresCustomer ? 'text-[#B45309]' : 'text-[#4B554E]'
+                }`}
+              >
+                {requiresCustomer ? t.customerDetailsRequired : t.customerDetailsOptional}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="sell-cust-name" className="sr-only">
+                    {t.customerName}
+                  </label>
+                  <input
+                    id="sell-cust-name"
+                    type="text"
+                    required={requiresCustomer}
+                    placeholder={t.customerName}
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    className={`w-full min-h-[48px] px-3.5 rounded-xl text-[15px] text-[#111814] focus:outline-none focus:ring-2 ${
+                      requiresCustomer
+                        ? 'bg-white border border-amber-400 focus:ring-[#B45309]'
+                        : 'bg-[#F7F7F4] border border-black/15 focus:ring-[#14532D]'
+                    }`}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="sell-cust-mobile" className="sr-only">
+                    {t.customerMobile}
+                  </label>
+                  <input
+                    id="sell-cust-mobile"
+                    type="tel"
+                    inputMode="tel"
+                    required={requiresCustomer}
+                    placeholder={t.customerMobile}
+                    value={customerMobile}
+                    onChange={(e) => setCustomerMobile(e.target.value)}
+                    className={`w-full min-h-[48px] px-3.5 rounded-xl text-[15px] font-mono tabular-nums text-[#111814] focus:outline-none focus:ring-2 ${
+                      requiresCustomer
+                        ? 'bg-white border border-amber-400 focus:ring-[#B45309]'
+                        : 'bg-[#F7F7F4] border border-black/15 focus:ring-[#14532D]'
+                    }`}
+                  />
+                </div>
+              </div>
+            </div>
+
             <button
               type="submit"
               data-testid="save-and-receipt-btn"
               disabled={saving}
-              className="w-full min-h-[54px] rounded-xl bg-[#14532D] hover:bg-[#0F4022] disabled:opacity-60 text-white font-extrabold text-base shadow-sm active:scale-[0.99] transition"
+              className={`w-full min-h-[54px] rounded-xl disabled:opacity-60 text-white font-extrabold text-base shadow-sm active:scale-[0.99] transition ${
+                isAutoPartialCash
+                  ? 'bg-[#B45309] hover:bg-[#92400E]'
+                  : 'bg-[#14532D] hover:bg-[#0F4022]'
+              }`}
             >
-              {saving ? t.creatingBill : t.saveAndReceipt}
+              {saving
+                ? t.creatingBill
+                : isAutoPartialCash
+                  ? t.savePartialBillBtn
+                  : t.saveAndReceipt}
             </button>
             <button
               type="button"
@@ -770,6 +958,10 @@ export const SellScreen: React.FC<{
           setCart({});
         }}
         onBillCancelled={(updated) => {
+          setCreatedBill(updated);
+          onSaleCompleted();
+        }}
+        onBillUpdated={(updated) => {
           setCreatedBill(updated);
           onSaleCompleted();
         }}

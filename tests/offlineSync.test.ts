@@ -180,7 +180,8 @@ test('Pure local report computation matches dashboard, monthly, and udhaar rules
 
   const dash = computeLocalDashboard({ todayNpt: today, products, bills, customers, udhaarEntries });
   assert.equal(dash.billCount, 2);
-  assert.equal(dash.totalSalePaisa, 75000);
+  // Only actually received money counts in totalSalePaisa (Rs. 450 Cash; Rs. 300 unpaid Udhaar stays in Udhaar)
+  assert.equal(dash.totalSalePaisa, 45000);
   assert.equal(dash.totalProfitPaisa, 25000);
   assert.equal(dash.split.Cash, 45000);
   assert.equal(dash.split.Udhaar, 30000);
@@ -193,7 +194,7 @@ test('Pure local report computation matches dashboard, monthly, and udhaar rules
   assert.equal(daily.billCount, 2); // Excludes cancelled from count
 
   const monthly = computeLocalMonthlyReport({ nptMonth: month, bills, customers, udhaarEntries });
-  assert.equal(monthly.totalSalePaisa, 75000);
+  assert.equal(monthly.totalSalePaisa, 45000);
   assert.equal(monthly.jamaMonthPaisa, 10000);
   assert.equal(monthly.dailyBreakdown.length, 1);
 
@@ -202,6 +203,46 @@ test('Pure local report computation matches dashboard, monthly, and udhaar rules
   const custHist = computeLocalCustomerHistory({ customerId: 10, customers, udhaarEntries });
   assert.equal(custHist?.customer.balancePaisa, 20000);
   assert.equal(custHist?.entries.length, 2);
+
+  // Partial payment bill: Rs. 1,000 total, Rs. 400 paid Cash, Rs. 600 Udhaar Baki
+  const partialBill = {
+    id: -3,
+    billNo: '20261218-L03',
+    nptDate: today,
+    customerId: 10,
+    customerName: 'Hari Bahadur',
+    customerMobile: '9841223344',
+    paymentType: 'Udhaar' as const,
+    totalPaisa: 100000,
+    paidPaisa: 40000,
+    duePaisa: 60000,
+    paidPaymentType: 'Cash' as const,
+    profitPaisa: 20000,
+    createdAt: '2026-12-18T09:00:00Z',
+    isCancelled: false,
+    cancelReason: '',
+  };
+  const partialDaily = computeLocalDailyReport({
+    nptDate: today,
+    bills: [partialBill],
+    customers,
+    udhaarEntries: [],
+  });
+  assert.equal(partialDaily.totalSalePaisa, 40000);
+  assert.equal(partialDaily.split.Cash, 40000);
+  assert.equal(partialDaily.split.Udhaar, 60000);
+
+  // Once the customer settles the remaining Rs. 600, totalSalePaisa becomes Rs. 1,000 and Udhaar becomes 0
+  const settledBill = { ...partialBill, paidPaisa: 100000, duePaisa: 0 };
+  const settledDaily = computeLocalDailyReport({
+    nptDate: today,
+    bills: [settledBill],
+    customers,
+    udhaarEntries: [],
+  });
+  assert.equal(settledDaily.totalSalePaisa, 100000);
+  assert.equal(settledDaily.split.Cash, 100000);
+  assert.equal(settledDaily.split.Udhaar, 0);
 });
 
 test('Offline sync push/pull is idempotent, resolves temp UUIDs, and recalculates stock accurately', async () => {

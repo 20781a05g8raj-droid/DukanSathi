@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   BookOpen,
   Clock,
+  FileText,
   MessageCircle,
   PlusCircle,
   Search,
@@ -13,13 +14,14 @@ import {
   type Language,
   type PaymentType,
 } from '../lib/businessRules';
-import type { ShopDTO } from '../lib/api';
+import type { BillDTO, ShopDTO } from '../lib/api';
 import { getTranslations } from '../lib/i18n';
 import { computeLocalCustomerHistory, computeLocalUdhaarSummary } from '../lib/localReports';
-import { formatNPR, paisaToRupeesNumber } from '../lib/money';
+import { formatNPR, paisaToRupeesNumber, resolveBillPaymentState } from '../lib/money';
 import { syncEngine, useSyncSnapshot } from '../lib/syncEngine';
 import { formatNptDateTime, formatNptShortDate } from '../lib/timezone';
 import { BottomSheet, EmptyState } from '../components/ui';
+import { BillModal } from './BillModal';
 
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/);
@@ -46,7 +48,9 @@ export const UdhaarScreen: React.FC<{
   const [jamaAmount, setJamaAmount] = useState('');
   const [jamaPayment, setJamaPayment] = useState<PaymentType>('Cash');
   const [jamaNote, setJamaNote] = useState('');
+  const [jamaBillKey, setJamaBillKey] = useState('');
   const [savingJama, setSavingJama] = useState(false);
+  const [activeBill, setActiveBill] = useState<BillDTO | null>(null);
 
   const { totalOutstandingPaisa, customers } = useMemo(
     () =>
@@ -74,6 +78,24 @@ export const UdhaarScreen: React.FC<{
     );
   }, [customers, search]);
 
+  const unpaidCustomerBills = useMemo(() => {
+    if (!detail) return [];
+    const custMobile = detail.customer.mobile;
+    return snapshot.bills
+      .filter((b) => {
+        if (b.isCancelled) return false;
+        const matchesCustomer =
+          (b.customerId !== null && b.customerId === detail.customer.id) ||
+          (Boolean(custMobile) && b.customerMobile === custMobile);
+        if (!matchesCustomer) return false;
+        return resolveBillPaymentState(b).duePaisa > 0;
+      })
+      .map((b) => {
+        const ps = resolveBillPaymentState(b);
+        return { bill: b, paidPaisa: ps.paidPaisa, duePaisa: ps.duePaisa };
+      });
+  }, [detail, snapshot.bills]);
+
   const handleOpenJama = () => {
     if (!detail) return;
     setJamaAmount(
@@ -83,6 +105,7 @@ export const UdhaarScreen: React.FC<{
     );
     setJamaPayment('Cash');
     setJamaNote('');
+    setJamaBillKey('');
     setJamaOpen(true);
   };
 
@@ -91,14 +114,21 @@ export const UdhaarScreen: React.FC<{
     if (!detail) return;
     setSavingJama(true);
     try {
+      const selectedBill = unpaidCustomerBills.find((x) => x.bill.billNo === jamaBillKey)?.bill;
       await syncEngine.recordJamaOfflineFirst(detail.customer.id, {
         amount: Number(jamaAmount),
         paymentType: jamaPayment,
         note: jamaNote.trim(),
+        billId: selectedBill?.id ?? null,
+        billNo: selectedBill?.billNo ?? null,
       });
       setJamaOpen(false);
       onUdhaarUpdated();
-      onNotify('Jama repayment recorded.');
+      onNotify(
+        selectedBill
+          ? `Payment added to Bill #${selectedBill.billNo}.`
+          : 'Jama repayment recorded.'
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not save Jama.', 'error');
     } finally {
@@ -177,6 +207,58 @@ export const UdhaarScreen: React.FC<{
           </div>
         </div>
 
+        {/* Pending / Unpaid Bills Card */}
+        {unpaidCustomerBills.length > 0 && (
+          <div
+            data-testid="udhaar-pending-bills"
+            className="bg-white rounded-2xl border border-amber-300/80 p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-[#111814] flex items-center gap-2">
+                <FileText className="w-4 h-4 text-[#B45309]" />
+                <span>{t.pendingBillsTitle}</span>
+              </h2>
+              <span className="text-xs font-bold font-mono tabular-nums text-[#B45309]">
+                {unpaidCustomerBills.length}
+              </span>
+            </div>
+            <ul className="divide-y divide-black/5">
+              {unpaidCustomerBills.map(({ bill, paidPaisa, duePaisa }) => (
+                <li
+                  key={bill.id}
+                  className="py-3 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold font-mono tabular-nums text-sm text-[#111814]">
+                        #{bill.billNo}
+                      </span>
+                      <span className="text-xs text-[#4B554E] tabular-nums">
+                        {formatNptShortDate(bill.nptDate)}
+                      </span>
+                    </div>
+                    <div className="text-xs text-[#4B554E] font-mono tabular-nums mt-0.5 flex flex-wrap gap-x-2">
+                      <span>{t.totalLabel}: {formatNPR(bill.totalPaisa)}</span>
+                      <span className="text-[#14532D]">{t.paidLabel}: {formatNPR(paidPaisa)}</span>
+                    </div>
+                    <div className="text-xs font-extrabold font-mono tabular-nums text-[#DC2626] mt-0.5">
+                      {t.udhaarBakiLabel}: {formatNPR(duePaisa)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid={`udhaar-view-bill-${bill.billNo}`}
+                    onClick={() => setActiveBill(bill)}
+                    className="min-h-[42px] px-3.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[#92400E] font-bold text-xs whitespace-nowrap shrink-0 transition"
+                  >
+                    {t.viewOrPayBill}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {/* History Timeline */}
         <div className="bg-white rounded-2xl border border-black/10 p-5">
           <h2 className="text-base font-bold text-[#111814] mb-3">{t.khataHistory}</h2>
@@ -186,10 +268,13 @@ export const UdhaarScreen: React.FC<{
             <ul className="divide-y divide-black/5">
               {entries.map((entry) => {
                 const isLiya = entry.type === 'liya';
+                const linkedBill = entry.billNo
+                  ? snapshot.bills.find((b) => b.billNo === entry.billNo)
+                  : undefined;
                 return (
                   <li key={entry.id} className="py-3 flex items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span
                           className={`text-sm font-bold ${
                             isLiya ? 'text-[#DC2626]' : 'text-[#15803D]'
@@ -198,6 +283,15 @@ export const UdhaarScreen: React.FC<{
                           {isLiya ? t.liyaLabel : t.jamaLabel}
                         </span>
                         <span className="text-xs text-[#4B554E]">· {entry.paymentType}</span>
+                        {linkedBill && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveBill(linkedBill)}
+                            className="px-2 py-0.5 rounded-lg bg-[#F1F1EC] hover:bg-emerald-50 border border-black/10 text-[11px] font-bold font-mono tabular-nums text-[#14532D] transition"
+                          >
+                            #{linkedBill.billNo}
+                          </button>
+                        )}
                       </div>
                       <div className="text-xs text-[#4B554E] mt-0.5 tabular-nums">
                         {formatNptDateTime(entry.createdAt)}
@@ -263,6 +357,34 @@ export const UdhaarScreen: React.FC<{
               </div>
             </div>
 
+            {unpaidCustomerBills.length > 0 && (
+              <div>
+                <label htmlFor="jama-bill" className="block text-sm font-semibold text-[#111814] mb-1">
+                  {t.linkToBillLabel}
+                </label>
+                <select
+                  id="jama-bill"
+                  value={jamaBillKey}
+                  onChange={(e) => {
+                    const nextNo = e.target.value;
+                    setJamaBillKey(nextNo);
+                    const found = unpaidCustomerBills.find((x) => x.bill.billNo === nextNo);
+                    if (found) {
+                      setJamaAmount(String(paisaToRupeesNumber(found.duePaisa)));
+                    }
+                  }}
+                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-sm font-semibold text-[#111814]"
+                >
+                  <option value="">{t.generalKhataOption}</option>
+                  {unpaidCustomerBills.map(({ bill, duePaisa }) => (
+                    <option key={bill.billNo} value={bill.billNo}>
+                      #{bill.billNo} — {formatNPR(duePaisa)} {t.udhaarBakiLabel}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <div>
               <label htmlFor="jama-note" className="block text-sm font-semibold text-[#111814] mb-1">
                 {t.jamaNote}
@@ -285,6 +407,25 @@ export const UdhaarScreen: React.FC<{
             </button>
           </form>
         </BottomSheet>
+
+        <BillModal
+          open={Boolean(activeBill)}
+          onClose={() => setActiveBill(null)}
+          bill={activeBill}
+          shop={shop}
+          userRole="owner"
+          lang={lang}
+          onBillCancelled={(updated) => {
+            setActiveBill(updated);
+            void syncEngine.syncNow();
+            onUdhaarUpdated();
+          }}
+          onBillUpdated={(updated) => {
+            setActiveBill(updated);
+            onUdhaarUpdated();
+          }}
+          onNotify={onNotify}
+        />
       </div>
     );
   }

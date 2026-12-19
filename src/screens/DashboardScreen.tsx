@@ -65,7 +65,7 @@ export const DashboardScreen: React.FC<{
         <div className="grid grid-cols-2 gap-3 items-start">
           <div className="min-w-0">
             <div className="text-xs font-semibold text-emerald-100/90 uppercase tracking-wider">
-              {t.todaySale}
+              {t.todaySale} ({t.receivedSaleLabel})
             </div>
             <div
               data-testid="dashboard-today-sale"
@@ -183,9 +183,9 @@ export const DashboardScreen: React.FC<{
                 {formatNPR(summary.split.Khalti)}
               </div>
             </div>
-            <div className="p-3.5 rounded-xl bg-[#F7F7F4]">
-              <div className="text-xs font-semibold text-amber-800">{t.udhaar}</div>
-              <div className="text-lg font-extrabold font-mono tabular-nums text-[#111814] mt-0.5">
+            <div className={`p-3.5 rounded-xl ${summary.split.Udhaar > 0 ? 'bg-amber-50 border border-amber-200' : 'bg-[#F7F7F4]'}`}>
+              <div className="text-xs font-semibold text-amber-800">{t.udhaarBakiLabel}</div>
+              <div className={`text-lg font-extrabold font-mono tabular-nums mt-0.5 ${summary.split.Udhaar > 0 ? 'text-[#DC2626]' : 'text-[#111814]'}`}>
                 {formatNPR(summary.split.Udhaar)}
               </div>
             </div>

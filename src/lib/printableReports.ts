@@ -1,5 +1,5 @@
 import type { BillDTO, DailyReportDTO, MonthlyReportDTO, ShopDTO } from './api';
-import { formatNPR } from './money';
+import { formatNPR, resolveBillPaymentState } from './money';
 import { formatNptDateTime, formatNptMonthLabel, formatNptShortDate } from './timezone';
 
 function escapeHtml(raw: string | null | undefined): string {
@@ -109,6 +109,14 @@ export function printBillInvoice(shop: Pick<ShopDTO, 'name' | 'address' | 'phone
       <span>Total</span>
       <span class="mono">${escapeHtml(formatNPR(bill.totalPaisa))}</span>
     </div>
+    ${(() => {
+      const ps = resolveBillPaymentState(bill);
+      if (!ps.hasPartialHistory || bill.isCancelled) return '';
+      return `
+        <div class="meta" style="margin-top:6px;"><span class="muted">Paid (${escapeHtml(ps.paidVia)}):</span><strong class="mono">${escapeHtml(formatNPR(ps.paidPaisa))}</strong></div>
+        <div class="meta"><span class="muted">${ps.duePaisa > 0 ? 'Udhaar Baki:' : 'Status:'}</span><strong class="mono" style="color:${ps.duePaisa > 0 ? '#DC2626' : '#15803D'};">${escapeHtml(ps.duePaisa > 0 ? formatNPR(ps.duePaisa) : 'Paid in Full')}</strong></div>
+      `;
+    })()}
     <div class="divider"></div>
     <div class="center muted" style="font-size:11px;">Thank you for shopping with ${escapeHtml(shop.name)}</div>
   `;

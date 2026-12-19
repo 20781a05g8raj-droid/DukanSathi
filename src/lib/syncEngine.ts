@@ -222,7 +222,8 @@ class OfflineSyncManager {
     this.emit();
 
     if (!this.isDemoMode && (typeof navigator === 'undefined' || navigator.onLine)) {
-      await this.syncNow();
+      // Stale-while-revalidate: return cached snapshot immediately and sync in background
+      void this.syncNow();
     }
 
     return this.snapshot;
@@ -332,6 +333,7 @@ class OfflineSyncManager {
               shopDocId: cloudCtx.shopDocId,
               ownerUid: cloudCtx.ownerUid,
               localShopId: targetShopId,
+              existingBills: this.snapshot.bills,
             });
             await saveShopOfflineSnapshot(targetShopId, pulled.snapshot);
             if (this.shopId === targetShopId) {
@@ -472,6 +474,8 @@ class OfflineSyncManager {
     recordType?: BillRecordType;
     customerName?: string;
     customerMobile?: string;
+    paidPaisa?: number;
+    paidPaymentType?: Exclude<PaymentType, 'Udhaar'>;
   }): Promise<BillDTO> {
     if (!this.shopId) throw new Error('No active shop.');
     const shopId = this.shopId;
@@ -580,6 +584,22 @@ class OfflineSyncManager {
     }
 
     const recordType: BillRecordType = params.recordType === 'record' ? 'record' : 'bill';
+    const paidPaymentType: Exclude<PaymentType, 'Udhaar'> =
+      params.paidPaymentType === 'eSewa' || params.paidPaymentType === 'Khalti'
+        ? params.paidPaymentType
+        : params.paymentType === 'eSewa' || params.paymentType === 'Khalti'
+          ? params.paymentType
+          : 'Cash';
+    const rawPaidNow =
+      typeof params.paidPaisa === 'number' && Number.isFinite(params.paidPaisa)
+        ? Math.round(params.paidPaisa)
+        : 0;
+    if (params.paymentType === 'Udhaar' && (rawPaidNow < 0 || rawPaidNow > totalPaisa)) {
+      throw new Error('Paid amount must be between 0 and the bill total.');
+    }
+    const billPaidPaisa = params.paymentType === 'Udhaar' ? rawPaidNow : totalPaisa;
+    const billDuePaisa = Math.max(0, totalPaisa - billPaidPaisa);
+
     const newBill: BillDTO = {
       id: localBillId,
       shopId,
@@ -591,6 +611,9 @@ class OfflineSyncManager {
       paymentType: params.paymentType,
       recordType,
       totalPaisa,
+      paidPaisa: billPaidPaisa,
+      duePaisa: billDuePaisa,
+      paidPaymentType,
       profitPaisa,
       createdAt: nowIso,
       isCancelled: false,
@@ -600,7 +623,11 @@ class OfflineSyncManager {
 
     const nextUdhaar = [...this.snapshot.udhaarEntries];
     let newUdhaarEntry: LocalUdhaarEntryRecord | null = null;
-    if (params.paymentType === 'Udhaar' && customerId) {
+    if (params.paymentType === 'Udhaar' && customerId && billDuePaisa > 0) {
+      const entryNote =
+        billPaidPaisa > 0
+          ? `Bill ${tempBillNo} (Paid ${Math.round(billPaidPaisa / 100)} / ${Math.round(totalPaisa / 100)})`
+          : `Bill ${tempBillNo}`;
       newUdhaarEntry = {
         id: nextTempNegativeId(),
         shopId,
@@ -608,9 +635,9 @@ class OfflineSyncManager {
         billId: localBillId,
         billNo: tempBillNo,
         type: 'liya',
-        amountPaisa: totalPaisa,
+        amountPaisa: billDuePaisa,
         paymentType: 'Udhaar',
-        note: `Bill ${tempBillNo}`,
+        note: entryNote,
         nptDate: todayNpt,
         createdAt: nowIso,
       };
@@ -638,6 +665,9 @@ class OfflineSyncManager {
         recordType,
         customerName,
         customerMobile,
+        paidPaisa: billPaidPaisa,
+        duePaisa: billDuePaisa,
+        paidPaymentType,
         items: Array.from(merged.values()).map(({ prod, qty, ratePaisa }) => ({
           productId: prod.id,
           productClientUuid: this.productUuidByLocalId.get(prod.id),
@@ -812,7 +842,13 @@ class OfflineSyncManager {
 
   async recordJamaOfflineFirst(
     customerId: number,
-    payload: { amount: number; paymentType: PaymentType; note: string }
+    payload: {
+      amount: number;
+      paymentType: PaymentType;
+      note: string;
+      billId?: number | null;
+      billNo?: string | null;
+    }
   ): Promise<LocalUdhaarEntryRecord> {
     if (!this.shopId) throw new Error('No active shop.');
     const shopId = this.shopId;
@@ -827,28 +863,65 @@ class OfflineSyncManager {
     const todayNpt = getNptDateString(now);
     const clientUuid = generateClientUuid();
 
+    const linkedBillId =
+      typeof payload.billId === 'number' && payload.billId !== 0 ? payload.billId : null;
+    const linkedBillNo = payload.billNo ? payload.billNo.trim() : null;
+    const entryNote =
+      payload.note.trim() ||
+      (linkedBillNo ? `Payment for Bill #${linkedBillNo}` : 'Jama repayment');
+
     const entry: LocalUdhaarEntryRecord = {
       id: nextTempNegativeId(),
       shopId,
       customerId,
-      billId: null,
-      billNo: null,
+      billId: linkedBillId,
+      billNo: linkedBillNo,
       type: 'jama',
       amountPaisa,
       paymentType: payload.paymentType,
-      note: payload.note.trim() || 'Jama repayment',
+      note: entryNote,
       nptDate: todayNpt,
       createdAt: nowIso,
       clientUuid,
     };
 
+    // Update the linked bill's paid/due totals locally so UI updates instantly
+    let updatedBill: BillDTO | null = null;
+    const nextBills = this.snapshot.bills.map((b) => {
+      const matchesBill =
+        (linkedBillId !== null && b.id === linkedBillId) ||
+        (linkedBillNo !== null && b.billNo === linkedBillNo);
+      if (!matchesBill || b.isCancelled) return b;
+      const currentPaid =
+        typeof b.paidPaisa === 'number'
+          ? b.paidPaisa
+          : b.paymentType === 'Udhaar'
+            ? 0
+            : b.totalPaisa;
+      const nextPaid = Math.min(b.totalPaisa, currentPaid + amountPaisa);
+      const nextDue = Math.max(0, b.totalPaisa - nextPaid);
+      updatedBill = {
+        ...b,
+        paidPaisa: nextPaid,
+        duePaisa: nextDue,
+        paidPaymentType:
+          b.paidPaymentType ??
+          (payload.paymentType === 'eSewa' || payload.paymentType === 'Khalti'
+            ? payload.paymentType
+            : 'Cash'),
+      };
+      return updatedBill;
+    });
+
     this.snapshot = {
       ...this.snapshot,
+      bills: nextBills,
       udhaarEntries: [entry, ...this.snapshot.udhaarEntries],
     };
 
     await Promise.all([
       upsertLocalUdhaarEntry(shopId, entry),
+      updatedBill ? upsertLocalBill(shopId, updatedBill) : Promise.resolve(),
       enqueueSyncItem({
         clientUuid,
         shopId,
@@ -861,7 +934,9 @@ class OfflineSyncManager {
           customerMobile: customer.mobile,
           amount: payload.amount,
           paymentType: payload.paymentType,
-          note: payload.note.trim(),
+          note: entryNote,
+          ...(linkedBillId !== null ? { billId: linkedBillId } : {}),
+          ...(linkedBillNo ? { billNo: linkedBillNo } : {}),
         },
       }),
     ]);
@@ -871,6 +946,71 @@ class OfflineSyncManager {
       void this.syncNow();
     }
     return entry;
+  }
+
+  async settleBillPaymentOfflineFirst(
+    bill: BillDTO,
+    payload: {
+      amount: number;
+      paymentType: Exclude<PaymentType, 'Udhaar'>;
+      note?: string;
+    }
+  ): Promise<{ bill: BillDTO; entry: LocalUdhaarEntryRecord }> {
+    if (!this.shopId) throw new Error('No active shop.');
+    if (bill.isCancelled) throw new Error('Cannot add payment to a cancelled bill.');
+    const amountPaisa = rupeesToPaisa(payload.amount);
+    if (amountPaisa <= 0) throw new Error('Payment amount must be greater than zero.');
+
+    const currentPaid =
+      typeof bill.paidPaisa === 'number'
+        ? bill.paidPaisa
+        : bill.paymentType === 'Udhaar'
+          ? 0
+          : bill.totalPaisa;
+    const currentDue = Math.max(0, bill.totalPaisa - currentPaid);
+    if (amountPaisa > currentDue) {
+      throw new Error(`Payment cannot exceed remaining due (${Math.round(currentDue / 100)}).`);
+    }
+
+    // Find or lazily create local customer matching bill mobile / customerId
+    const normalizedMobile = bill.customerMobile ? normalizeNepaliMobile(bill.customerMobile) : '';
+    let customer =
+      (bill.customerId ? this.snapshot.customers.find((c) => c.id === bill.customerId) : undefined) ||
+      (normalizedMobile
+        ? this.snapshot.customers.find((c) => c.mobile === normalizedMobile)
+        : undefined);
+
+    if (!customer) {
+      customer = {
+        id: nextTempNegativeId(),
+        shopId: this.shopId,
+        name: bill.customerName || normalizedMobile || `Bill ${bill.billNo}`,
+        mobile: normalizedMobile,
+        createdAt: new Date().toISOString(),
+      };
+      this.snapshot = {
+        ...this.snapshot,
+        customers: [...this.snapshot.customers, customer],
+      };
+      await upsertLocalCustomer(this.shopId, customer);
+    }
+
+    const entry = await this.recordJamaOfflineFirst(customer.id, {
+      amount: payload.amount,
+      paymentType: payload.paymentType,
+      note: (payload.note || '').trim() || `Payment for Bill #${bill.billNo}`,
+      billId: bill.id,
+      billNo: bill.billNo,
+    });
+
+    const refreshedBill =
+      this.snapshot.bills.find((b) => b.id === bill.id || b.billNo === bill.billNo) ?? {
+        ...bill,
+        paidPaisa: Math.min(bill.totalPaisa, currentPaid + amountPaisa),
+        duePaisa: Math.max(0, currentDue - amountPaisa),
+      };
+
+    return { bill: refreshedBill, entry };
   }
 }
 

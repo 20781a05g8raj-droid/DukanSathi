@@ -36,8 +36,11 @@ function hasIndexedDb(): boolean {
   return typeof window !== 'undefined' && typeof window.indexedDB !== 'undefined';
 }
 
+let cachedDbPromise: Promise<IDBDatabase> | null = null;
+
 function openOfflineDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (cachedDbPromise) return cachedDbPromise;
+  cachedDbPromise = new Promise((resolve, reject) => {
     const req = window.indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
@@ -65,9 +68,23 @@ function openOfflineDb(): Promise<IDBDatabase> {
         s.createIndex('by_shop', 'shopId', { unique: false });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB'));
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        cachedDbPromise = null;
+      };
+      db.onclose = () => {
+        cachedDbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      cachedDbPromise = null;
+      reject(req.error ?? new Error('Failed to open IndexedDB'));
+    };
   });
+  return cachedDbPromise;
 }
 
 function txDone(tx: IDBTransaction): Promise<void> {
@@ -90,9 +107,7 @@ async function getAllByShop<T>(storeName: string, shopId: number): Promise<T[]> 
   const db = await openOfflineDb();
   const tx = db.transaction(storeName, 'readonly');
   const index = tx.objectStore(storeName).index('by_shop');
-  const rows = (await reqPromise(index.getAll(shopId))) as T[];
-  db.close();
-  return rows;
+  return (await reqPromise(index.getAll(shopId))) as T[];
 }
 
 async function replaceShopStoreRows<T extends { shopId?: number }>(
@@ -113,7 +128,6 @@ async function replaceShopStoreRows<T extends { shopId?: number }>(
     store.put({ ...row, shopId });
   }
   await txDone(tx);
-  db.close();
 }
 
 export async function getMetaValue<T>(key: string): Promise<T | null> {
@@ -121,7 +135,6 @@ export async function getMetaValue<T>(key: string): Promise<T | null> {
   const db = await openOfflineDb();
   const tx = db.transaction('meta', 'readonly');
   const row = (await reqPromise(tx.objectStore('meta').get(key))) as { key: string; value: T } | undefined;
-  db.close();
   return row ? row.value : null;
 }
 
@@ -131,7 +144,18 @@ export async function setMetaValue<T>(key: string, value: T): Promise<void> {
   const tx = db.transaction('meta', 'readwrite');
   tx.objectStore('meta').put({ key, value });
   await txDone(tx);
-  db.close();
+}
+
+export function getCachedAuthSessionSync(): CachedAuthSession | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(AUTH_LOCAL_KEY);
+      if (raw) return JSON.parse(raw) as CachedAuthSession;
+    }
+  } catch {
+    // ignore parse failure
+  }
+  return null;
 }
 
 export async function saveCachedAuthSession(session: CachedAuthSession): Promise<void> {
@@ -146,17 +170,9 @@ export async function saveCachedAuthSession(session: CachedAuthSession): Promise
 }
 
 export async function getCachedAuthSession(): Promise<CachedAuthSession | null> {
-  const fromIdb = await getMetaValue<CachedAuthSession>('auth_session').catch(() => null);
-  if (fromIdb) return fromIdb;
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      const raw = window.localStorage.getItem(AUTH_LOCAL_KEY);
-      if (raw) return JSON.parse(raw) as CachedAuthSession;
-    }
-  } catch {
-    // ignore parse failure
-  }
-  return null;
+  const fromLocal = getCachedAuthSessionSync();
+  if (fromLocal) return fromLocal;
+  return getMetaValue<CachedAuthSession>('auth_session').catch(() => null);
 }
 
 export async function clearCachedAuthSession(): Promise<void> {
@@ -172,7 +188,6 @@ export async function clearCachedAuthSession(): Promise<void> {
     const tx = db.transaction('meta', 'readwrite');
     tx.objectStore('meta').delete('auth_session');
     await txDone(tx);
-    db.close();
   }
 }
 
@@ -208,7 +223,6 @@ export async function upsertLocalProduct(shopId: number, product: ProductDTO): P
   const tx = db.transaction('products', 'readwrite');
   tx.objectStore('products').put({ ...product, shopId });
   await txDone(tx);
-  db.close();
 }
 
 export async function upsertLocalCustomer(shopId: number, customer: LocalCustomerRecord): Promise<void> {
@@ -217,7 +231,6 @@ export async function upsertLocalCustomer(shopId: number, customer: LocalCustome
   const tx = db.transaction('customers', 'readwrite');
   tx.objectStore('customers').put({ ...customer, shopId });
   await txDone(tx);
-  db.close();
 }
 
 export async function upsertLocalUdhaarEntry(shopId: number, entry: LocalUdhaarEntryRecord): Promise<void> {
@@ -226,7 +239,6 @@ export async function upsertLocalUdhaarEntry(shopId: number, entry: LocalUdhaarE
   const tx = db.transaction('udhaar_entries', 'readwrite');
   tx.objectStore('udhaar_entries').put({ ...entry, shopId });
   await txDone(tx);
-  db.close();
 }
 
 export async function upsertLocalBill(shopId: number, bill: BillDTO): Promise<void> {
@@ -235,7 +247,6 @@ export async function upsertLocalBill(shopId: number, bill: BillDTO): Promise<vo
   const tx = db.transaction('bills', 'readwrite');
   tx.objectStore('bills').put({ ...bill, shopId });
   await txDone(tx);
-  db.close();
 }
 
 export async function getSyncQueue(shopId: number): Promise<QueuedSyncItem[]> {
@@ -249,7 +260,6 @@ export async function enqueueSyncItem(item: QueuedSyncItem): Promise<void> {
   const tx = db.transaction('sync_queue', 'readwrite');
   tx.objectStore('sync_queue').put(item);
   await txDone(tx);
-  db.close();
 }
 
 export async function removeSyncItems(clientUuids: string[]): Promise<void> {
@@ -261,7 +271,6 @@ export async function removeSyncItems(clientUuids: string[]): Promise<void> {
     store.delete(id);
   }
   await txDone(tx);
-  db.close();
 }
 
 export async function markSyncItemError(clientUuid: string, lastError: string): Promise<void> {
@@ -274,5 +283,4 @@ export async function markSyncItemError(clientUuid: string, lastError: string): 
     store.put({ ...item, lastError });
   }
   await txDone(tx);
-  db.close();
 }
