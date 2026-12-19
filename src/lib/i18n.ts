@@ -509,7 +509,7 @@ const EN: Translations = {
   loginTabShort: 'Log In',
   registerShopButton: 'Create Free Shop Account',
   adminMobileSetupTitle: 'Enable Mobile Login (No SMS)',
-  adminMobileSetupHint: 'Set a password once to sign in as Super Admin on Vercel using Mobile ID 9811110703 + Password (100% free via Firebase).',
+  adminMobileSetupHint: 'Set a password once to sign in as Super Admin on Vercel using Mobile ID 9811110703 + Password (100% free via Supabase).',
   adminMobileSetupButton: 'Enable Mobile Password Login',
   ownerEmailOptionalLabel: 'Owner Google Email (optional)',
   ownerPasswordOptionalLabel: 'Mobile Login Password (optional, min 6)',

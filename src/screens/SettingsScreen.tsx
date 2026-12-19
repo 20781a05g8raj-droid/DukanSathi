@@ -352,7 +352,7 @@ export const SettingsScreen: React.FC<{
         </button>
       </form>
 
-      {/* Change Password (shown for Firebase Mobile+Password accounts or legacy server mode) */}
+      {/* Change Password (shown for Supabase Mobile+Password accounts or legacy server mode) */}
       {canChangePassword && (
         <form onSubmit={handleChangePassword} className="bg-white rounded-2xl border border-black/10 p-5 space-y-4">
           <h2 className="text-base font-bold text-[#111814]">{t.changePasswordHeading}</h2>
