@@ -43,3 +43,58 @@ export function computeLineProfitPaisa(
   }
   return Math.round(qty * (ratePaisa - costRatePaisa));
 }
+
+export interface CashChangeResult {
+  hasInput: boolean;
+  receivedPaisa: number;
+  changePaisa: number;
+  shortPaisa: number;
+}
+
+export function computeCashChangePaisa(
+  totalPaisa: number,
+  cashReceivedRaw: string | number
+): CashChangeResult {
+  const safeTotal = Math.max(0, Math.round(totalPaisa || 0));
+  const rawStr = typeof cashReceivedRaw === 'number' ? String(cashReceivedRaw) : cashReceivedRaw.trim();
+  if (!rawStr) {
+    return { hasInput: false, receivedPaisa: 0, changePaisa: 0, shortPaisa: 0 };
+  }
+  const parsed = Number(rawStr);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return { hasInput: false, receivedPaisa: 0, changePaisa: 0, shortPaisa: 0 };
+  }
+  const receivedPaisa = Math.round(parsed * 100);
+  const diff = receivedPaisa - safeTotal;
+  return {
+    hasInput: true,
+    receivedPaisa,
+    changePaisa: diff > 0 ? diff : 0,
+    shortPaisa: diff < 0 ? Math.abs(diff) : 0,
+  };
+}
+
+export function getQuickCashAmounts(totalPaisa: number): number[] {
+  const safeTotal = Math.max(0, Math.round(totalPaisa || 0));
+  if (safeTotal <= 0) return [];
+  const totalRupees = Math.ceil(safeTotal / 100);
+  const exactRupees = paisaToRupeesNumber(safeTotal);
+  const suggestions = new Set<number>([exactRupees]);
+
+  const roundBases = [50, 100, 500, 1000, 2000, 5000];
+  for (const base of roundBases) {
+    const rounded = Math.ceil(totalRupees / base) * base;
+    if (rounded > totalRupees) {
+      suggestions.add(rounded);
+    }
+  }
+  for (const note of [500, 1000, 2000]) {
+    if (note > totalRupees) {
+      suggestions.add(note);
+    }
+  }
+
+  return Array.from(suggestions)
+    .sort((a, b) => a - b)
+    .slice(0, 4);
+}

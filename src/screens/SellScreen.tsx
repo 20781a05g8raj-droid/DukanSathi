@@ -3,7 +3,13 @@ import { Minus, Package, Plus, Search, ShoppingCart, Trash2 } from 'lucide-react
 import type { BillRecordType, Language, PaymentType, UserRole } from '../lib/businessRules';
 import type { BillDTO, ProductDTO, ShopDTO } from '../lib/api';
 import { getTranslations } from '../lib/i18n';
-import { formatNPR, paisaToRupeesNumber, rupeesToPaisa } from '../lib/money';
+import {
+  computeCashChangePaisa,
+  formatNPR,
+  getQuickCashAmounts,
+  paisaToRupeesNumber,
+  rupeesToPaisa,
+} from '../lib/money';
 import { syncEngine } from '../lib/syncEngine';
 import { BottomSheet, EmptyState, LoadingSkeleton, ProductThumb } from '../components/ui';
 import { BillModal } from './BillModal';
@@ -31,10 +37,15 @@ export const SellScreen: React.FC<{
   const [cart, setCart] = useState<Record<number, CartEntry>>({});
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [paymentType, setPaymentType] = useState<PaymentType>('Cash');
+  const [cashReceived, setCashReceived] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [customerMobile, setCustomerMobile] = useState('');
   const [saving, setSaving] = useState(false);
   const [createdBill, setCreatedBill] = useState<BillDTO | null>(null);
+  const [lastCashSummary, setLastCashSummary] = useState<{
+    receivedPaisa: number;
+    changePaisa: number;
+  } | null>(null);
 
   const companies = useMemo(() => {
     const map = new Map<string, string>();
@@ -88,6 +99,14 @@ export const SellScreen: React.FC<{
   );
 
   const cartDiscountPaisa = Math.max(0, cartStandardTotalPaisa - cartTotalPaisa);
+  const cashCalc = useMemo(
+    () => computeCashChangePaisa(cartTotalPaisa, cashReceived),
+    [cartTotalPaisa, cashReceived]
+  );
+  const quickCashAmounts = useMemo(
+    () => getQuickCashAmounts(cartTotalPaisa),
+    [cartTotalPaisa]
+  );
 
   const setProductQty = (product: ProductDTO, nextQty: number) => {
     if (nextQty <= 0) {
@@ -204,15 +223,22 @@ export const SellScreen: React.FC<{
         customerName: customerName.trim(),
         customerMobile: customerMobile.trim(),
       });
+      const nextCashSummary =
+        paymentType === 'Cash' && cashCalc.hasInput && cashCalc.shortPaisa === 0
+          ? { receivedPaisa: cashCalc.receivedPaisa, changePaisa: cashCalc.changePaisa }
+          : null;
       setCart({});
       setCustomerName('');
       setCustomerMobile('');
+      setCashReceived('');
       setPaymentType('Cash');
       setCheckoutOpen(false);
       if (recordType === 'bill') {
+        setLastCashSummary(nextCashSummary);
         setCreatedBill(bill);
         onNotify(`Bill #${bill.billNo} saved!`);
       } else {
+        setLastCashSummary(null);
         onNotify(`${t.recordSavedToast} (#${bill.billNo})`);
       }
       onSaleCompleted();
@@ -631,6 +657,80 @@ export const SellScreen: React.FC<{
                 {formatNPR(cartTotalPaisa)}
               </span>
             </div>
+
+            {paymentType === 'Cash' && (
+              <div className="p-3.5 rounded-2xl bg-[#F7F7F4] border border-black/10 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="sell-cash-received"
+                    className="text-xs sm:text-sm font-bold text-[#111814]"
+                  >
+                    {t.cashReceivedLabel}
+                  </label>
+                  {cashReceived && (
+                    <button
+                      type="button"
+                      onClick={() => setCashReceived('')}
+                      className="text-xs font-semibold text-[#4B554E] hover:text-[#111814]"
+                    >
+                      {t.close}
+                    </button>
+                  )}
+                </div>
+
+                <input
+                  id="sell-cash-received"
+                  data-testid="sell-cash-received"
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  step="any"
+                  placeholder={t.cashReceivedPlaceholder}
+                  value={cashReceived}
+                  onChange={(e) => setCashReceived(e.target.value)}
+                  className="w-full min-h-[50px] px-3.5 rounded-xl bg-white border border-black/15 text-lg font-extrabold font-mono tabular-nums text-[#111814] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
+                />
+
+                {quickCashAmounts.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {quickCashAmounts.map((amt, idx) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        onClick={() => setCashReceived(String(amt))}
+                        className={`min-h-[36px] px-3 rounded-lg text-xs font-bold font-mono tabular-nums border transition ${
+                          Number(cashReceived) === amt
+                            ? 'bg-[#14532D] text-white border-[#14532D]'
+                            : 'bg-white text-[#111814] border-black/10 hover:bg-emerald-50'
+                        }`}
+                      >
+                        {idx === 0 ? `${t.exactAmountLabel} (${amt})` : `Rs. ${amt}`}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {cashCalc.hasInput && (
+                  <div
+                    data-testid="sell-cash-result"
+                    className={`rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 border ${
+                      cashCalc.shortPaisa > 0
+                        ? 'bg-red-50 border-red-200 text-[#DC2626]'
+                        : 'bg-emerald-50 border-emerald-200 text-[#14532D]'
+                    }`}
+                  >
+                    <span className="text-xs sm:text-sm font-bold">
+                      {cashCalc.shortPaisa > 0 ? t.remainingShortLabel : t.changeToReturnLabel}
+                    </span>
+                    <span className="text-xl font-extrabold font-mono tabular-nums">
+                      {formatNPR(
+                        cashCalc.shortPaisa > 0 ? cashCalc.shortPaisa : cashCalc.changePaisa
+                      )}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
             <button
               type="submit"
               data-testid="save-and-receipt-btn"
@@ -655,13 +755,18 @@ export const SellScreen: React.FC<{
       {/* Created Bill Modal */}
       <BillModal
         open={Boolean(createdBill)}
-        onClose={() => setCreatedBill(null)}
+        onClose={() => {
+          setCreatedBill(null);
+          setLastCashSummary(null);
+        }}
         bill={createdBill}
+        cashSummary={lastCashSummary}
         shop={shop}
         userRole={userRole}
         lang={lang}
         onNewBill={() => {
           setCreatedBill(null);
+          setLastCashSummary(null);
           setCart({});
         }}
         onBillCancelled={(updated) => {

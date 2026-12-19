@@ -243,6 +243,11 @@ export interface Translations {
   adminMobileSetupButton: string;
   ownerEmailOptionalLabel: string;
   ownerPasswordOptionalLabel: string;
+  cashReceivedLabel: string;
+  cashReceivedPlaceholder: string;
+  changeToReturnLabel: string;
+  remainingShortLabel: string;
+  exactAmountLabel: string;
 }
 
 const EN: Translations = {
@@ -488,6 +493,11 @@ const EN: Translations = {
   adminMobileSetupButton: 'Enable Mobile Password Login',
   ownerEmailOptionalLabel: 'Owner Google Email (optional)',
   ownerPasswordOptionalLabel: 'Mobile Login Password (optional, min 6)',
+  cashReceivedLabel: 'Cash Given by Customer (Rs.)',
+  cashReceivedPlaceholder: 'e.g. 500',
+  changeToReturnLabel: 'Change to Return',
+  remainingShortLabel: 'Short / Remaining',
+  exactAmountLabel: 'Exact',
 };
 
 const NE: Translations = {
@@ -733,6 +743,11 @@ const NE: Translations = {
   adminMobileSetupButton: 'मोबाइल पासवर्ड सेट गर्नुहोस्',
   ownerEmailOptionalLabel: 'मालिकको Google ईमेल (वैकल्पिक)',
   ownerPasswordOptionalLabel: 'मोबाइल लग-इन पासवर्ड (वैकल्पिक, कम्तिमा ६)',
+  cashReceivedLabel: 'ग्राहकले दिएको पैसा (Rs.)',
+  cashReceivedPlaceholder: 'जस्तै 500',
+  changeToReturnLabel: 'फिर्ता दिनुपर्ने',
+  remainingShortLabel: 'अझै बाँकी',
+  exactAmountLabel: 'बराबर',
 };
 
 export function getTranslations(lang: Language): Translations {

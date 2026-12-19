@@ -49,7 +49,7 @@ export default function App() {
   const [cloudContext, setCloudContext] = useState<{ shopDocId: string; ownerUid: string } | null>(null);
   const [isCloudSession, setIsCloudSession] = useState(false);
   const [adminClaimed, setAdminClaimed] = useState(true);
-  const [supportPhone, setSupportPhone] = useState('+977-9800000000');
+  const [supportPhone, setSupportPhone] = useState('9821863885');
   const [blockedReason, setBlockedReason] = useState<string | undefined>(undefined);
 
   const [lang, setLang] = useState<Language>('ne');
@@ -101,16 +101,9 @@ export default function App() {
     setBooting(true);
     const cachedAuth = await getCachedAuthSession();
 
-    // Instant local Demo Shop restore (works 100% standalone on Vercel / offline)
+    // Clear any previously cached Demo Shop session so users land cleanly on real login
     if (cachedAuth?.user && cachedAuth.shop && cachedAuth.shop.id === DEMO_SHOP_ID) {
-      setUser(cachedAuth.user);
-      setShop(cachedAuth.shop);
-      setCloudContext(null);
-      setIsCloudSession(false);
-      if (cachedAuth.shop.language) setLang(cachedAuth.shop.language);
-      await hydrateShopWorkspace(cachedAuth.shop.id, { demoMode: true });
-      setBooting(false);
-      return;
+      await clearCachedAuthSession();
     }
 
     // Instant offline boot if shopkeeper already signed in earlier
@@ -178,7 +171,7 @@ export default function App() {
       try {
         const s = await api.getSession();
         setAdminClaimed(s.adminClaimed);
-        setSupportPhone(s.supportPhone);
+        setSupportPhone(s.supportPhone && !s.supportPhone.includes('9800000000') ? s.supportPhone : '9821863885');
         setBlockedReason(s.blockedReason);
         if (s.authenticated && s.user) {
           setUser(s.user);

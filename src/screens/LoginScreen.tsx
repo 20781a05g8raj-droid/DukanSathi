@@ -3,7 +3,6 @@ import { Chrome, Eye, EyeOff, Lock, Phone, ShieldCheck, Store, User } from 'luci
 import type { Language } from '../lib/businessRules';
 import type { ShopDTO, UserDTO } from '../lib/api';
 import { resolveCloudSession } from '../lib/cloudBackend';
-import { buildDemoAuthSession } from '../lib/demoSeed';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   formatFirebaseAuthError,
@@ -99,19 +98,6 @@ export const LoginScreen: React.FC<{
       }
     } catch (err) {
       setError(formatFirebaseAuthError(err));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleDemoFill = async () => {
-    setTab('shop');
-    setError(null);
-    setErrorSupportPhone(null);
-    setLoading(true);
-    try {
-      const demo = buildDemoAuthSession();
-      onSuccess(demo.user, demo.shop, { isDemo: true, isCloud: false, cloudContext: null });
     } finally {
       setLoading(false);
     }
@@ -354,29 +340,16 @@ export const LoginScreen: React.FC<{
             <div className="h-px flex-1 bg-black/10" />
           </div>
 
-          {/* Google Sign-In & Demo Shop */}
-          <div className="space-y-2.5">
-            <button
-              type="button"
-              onClick={() => void handleGoogleSignIn(tab)}
-              disabled={loading}
-              className="w-full min-h-[50px] px-4 rounded-xl bg-white hover:bg-[#F7F7F4] border border-black/15 disabled:opacity-60 text-[#111814] font-bold text-sm flex items-center justify-center gap-2.5 transition"
-            >
-              <Chrome className="w-5 h-5 text-[#14532D] shrink-0" />
-              <span>{tab === 'admin' ? t.adminGoogleSignIn : t.googleLoginBtn}</span>
-            </button>
-
-            {tab === 'shop' && (
-              <button
-                type="button"
-                onClick={handleDemoFill}
-                disabled={loading}
-                className="w-full min-h-[46px] px-4 rounded-xl bg-[#F1F1EC] hover:bg-emerald-50 border border-[#14532D]/15 text-[#14532D] font-semibold text-sm transition"
-              >
-                {t.demoFillButton}
-              </button>
-            )}
-          </div>
+          {/* Google Sign-In */}
+          <button
+            type="button"
+            onClick={() => void handleGoogleSignIn(tab)}
+            disabled={loading}
+            className="w-full min-h-[50px] px-4 rounded-xl bg-white hover:bg-[#F7F7F4] border border-black/15 disabled:opacity-60 text-[#111814] font-bold text-sm flex items-center justify-center gap-2.5 transition"
+          >
+            <Chrome className="w-5 h-5 text-[#14532D] shrink-0" />
+            <span>{tab === 'admin' ? t.adminGoogleSignIn : t.googleLoginBtn}</span>
+          </button>
         </div>
         <div className="mt-4">
           <PWAInstallButton label={t.installApp} />
@@ -385,7 +358,13 @@ export const LoginScreen: React.FC<{
 
       {/* Footer Support */}
       <div className="max-w-md w-full mx-auto text-center text-xs text-[#4B554E]">
-        {t.needHelp} <span className="font-semibold text-[#111814] tabular-nums">{supportPhone}</span>
+        {t.needHelp}{' '}
+        <a
+          href={`tel:${supportPhone}`}
+          className="font-semibold text-[#111814] tabular-nums hover:underline"
+        >
+          {supportPhone}
+        </a>
       </div>
     </div>
   );

@@ -20,13 +20,14 @@ export const BillModal: React.FC<{
   open: boolean;
   onClose: () => void;
   bill: BillDTO | null;
+  cashSummary?: { receivedPaisa: number; changePaisa: number } | null;
   shop: ShopDTO;
   userRole: UserRole;
   lang: Language;
   onNewBill?: () => void;
   onBillCancelled: (updatedBill: BillDTO) => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
-}> = ({ open, onClose, bill, shop, userRole, lang, onNewBill, onBillCancelled, onNotify }) => {
+}> = ({ open, onClose, bill, cashSummary, shop, userRole, lang, onNewBill, onBillCancelled, onNotify }) => {
   const t = getTranslations(lang);
   const isOnline = useOnlineStatus();
   const [showCancelForm, setShowCancelForm] = useState(false);
@@ -199,6 +200,23 @@ export const BillModal: React.FC<{
               {formatNPR(bill.totalPaisa)}
             </span>
           </div>
+
+          {cashSummary && !bill.isCancelled && (
+            <div className="mt-2.5 pt-2.5 border-t border-dashed border-neutral-300 space-y-1 text-xs">
+              <div className="flex justify-between">
+                <span className="text-[#4B554E]">{t.cashReceivedLabel}:</span>
+                <span className="font-bold font-mono tabular-nums text-[#111814]">
+                  {formatNPR(cashSummary.receivedPaisa)}
+                </span>
+              </div>
+              <div className="flex justify-between text-sm">
+                <span className="font-bold text-[#14532D]">{t.changeToReturnLabel}:</span>
+                <span className="font-extrabold font-mono tabular-nums text-[#14532D]">
+                  {formatNPR(cashSummary.changePaisa)}
+                </span>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Action Buttons */}

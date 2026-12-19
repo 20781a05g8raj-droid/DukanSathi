@@ -16,9 +16,11 @@ import {
   type ProductSnapshot,
 } from '../src/lib/businessRules';
 import {
+  computeCashChangePaisa,
   computeLineAmountPaisa,
   computeLineProfitPaisa,
   formatNPR,
+  getQuickCashAmounts,
   rupeesToPaisa,
 } from '../src/lib/money';
 import {
@@ -35,6 +37,36 @@ test('integer paisa money math avoids floating-point drift', () => {
   assert.equal(formatNPR(125050), 'Rs. 1,250.50');
   assert.equal(computeLineAmountPaisa(1.5, 22000), 33000);
   assert.equal(computeLineProfitPaisa(2, 48000, 32000), 32000);
+});
+
+test('cash received & change calculator handles exact, change, short, and decimals', () => {
+  // Exact user scenario: Rs. 349 bill, customer gives Rs. 500 -> Rs. 151 return
+  const change = computeCashChangePaisa(34900, '500');
+  assert.equal(change.hasInput, true);
+  assert.equal(change.receivedPaisa, 50000);
+  assert.equal(change.changePaisa, 15100);
+  assert.equal(change.shortPaisa, 0);
+
+  // Short payment: Rs. 349 bill, customer gives Rs. 300 -> Rs. 49 short
+  const short = computeCashChangePaisa(34900, '300');
+  assert.equal(short.changePaisa, 0);
+  assert.equal(short.shortPaisa, 4900);
+
+  // Exact payment
+  const exact = computeCashChangePaisa(34900, '349');
+  assert.equal(exact.hasInput, true);
+  assert.equal(exact.changePaisa, 0);
+  assert.equal(exact.shortPaisa, 0);
+
+  // Decimal paisa
+  const dec = computeCashChangePaisa(34950, '500');
+  assert.equal(dec.changePaisa, 15050);
+
+  // Empty input
+  assert.equal(computeCashChangePaisa(34900, '').hasInput, false);
+
+  // Quick note suggestions include exact and sensible rounded notes
+  assert.deepEqual(getQuickCashAmounts(34900), [349, 350, 400, 500]);
 });
 
 test('Asia/Kathmandu date, month helpers, and date-wise bill number formatting', () => {
