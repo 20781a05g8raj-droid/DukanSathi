@@ -230,6 +230,11 @@ export interface Translations {
   adminEnvManagedNote: string;
   adminVerifyWithGoogle: string;
   orContinueWith: string;
+  ownerEmailLabel: string;
+  ownerEmailPlaceholder: string;
+  unclaimedBadge: string;
+  mobilePasswordOption: string;
+  staticHostHint: string;
 }
 
 const EN: Translations = {
@@ -462,6 +467,11 @@ const EN: Translations = {
   adminEnvManagedNote: 'Managed via server environment settings (SUPER_ADMIN_MOBILE / SUPER_ADMIN_PASSWORD).',
   adminVerifyWithGoogle: 'Verify with Google (Forgot Password)',
   orContinueWith: 'or',
+  ownerEmailLabel: 'Owner Google Email (for cloud login)',
+  ownerEmailPlaceholder: 'owner@gmail.com',
+  unclaimedBadge: 'Waiting for Google login',
+  mobilePasswordOption: 'Or use Mobile & Password (Local Server)',
+  staticHostHint: 'Cloud hosting detected — please sign in with Google above (or try Demo Shop).',
 };
 
 const NE: Translations = {
@@ -694,6 +704,11 @@ const NE: Translations = {
   adminEnvManagedNote: 'अहिले सर्भर सेटिङ (SUPER_ADMIN_MOBILE / SUPER_ADMIN_PASSWORD) बाट नियन्त्रित छ।',
   adminVerifyWithGoogle: 'Google बाट प्रमाणित गर्नुहोस्',
   orContinueWith: 'वा',
+  ownerEmailLabel: 'मालिकको Google ईमेल (लग-इनको लागि)',
+  ownerEmailPlaceholder: 'owner@gmail.com',
+  unclaimedBadge: 'Google लग-इनको प्रतीक्षामा',
+  mobilePasswordOption: 'वा मोबाइल र पासवर्ड (लोकल सर्भर)',
+  staticHostHint: 'क्लाउड होस्टिङमा कृपया माथिको Google बटनबाट लग-इन गर्नुहोस् (वा Demo Shop चलाउनुहोस्)।',
 };
 
 export function getTranslations(lang: Language): Translations {

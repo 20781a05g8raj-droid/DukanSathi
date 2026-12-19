@@ -315,9 +315,10 @@ export function createAuthRouter(
       }
 
       // First-time Google bootstrap: pick an unused 10-digit mobile slot cleanly
-      const envCandidate = normalizeNepaliMobile(process.env.SUPER_ADMIN_MOBILE || '9800000000');
+      const envCandidate = normalizeNepaliMobile(process.env.SUPER_ADMIN_MOBILE || '9811110703');
       const candidates = [
-        isValidNepaliMobile(envCandidate) ? envCandidate : '9800000000',
+        isValidNepaliMobile(envCandidate) ? envCandidate : '9811110703',
+        '9811110703',
         '9800000000',
         '9899999999',
         '9899999998',

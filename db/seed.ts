@@ -92,8 +92,8 @@ function ensureSeedSvgAssets(): void {
 }
 
 export function syncEnvSuperAdmin(db: Database.Database): void {
-  const normalizedEnvMobile = normalizeNepaliMobile(process.env.SUPER_ADMIN_MOBILE || '9800000000');
-  const envMobile = isValidNepaliMobile(normalizedEnvMobile) ? normalizedEnvMobile : '9800000000';
+  const normalizedEnvMobile = normalizeNepaliMobile(process.env.SUPER_ADMIN_MOBILE || '9811110703');
+  const envMobile = isValidNepaliMobile(normalizedEnvMobile) ? normalizedEnvMobile : '9811110703';
   const envPassword = process.env.SUPER_ADMIN_PASSWORD?.trim();
   if (!envPassword) return;
 

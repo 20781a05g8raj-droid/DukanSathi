@@ -27,12 +27,31 @@ import {
   type AdminShopOverviewDTO,
   type BillDTO,
   type CustomerSummaryDTO,
+  type LocalCustomerRecord,
+  type LocalUdhaarEntryRecord,
   type ProductDTO,
   type UdhaarEntryDTO,
 } from '../lib/api';
-import { signInWithGooglePopup } from '../lib/firebase';
+import {
+  adminCreateCloudShop,
+  adminInspectCloudShop,
+  adminListCloudShops,
+  adminUpdateCloudShop,
+  getCloudCustomerHistoryFromRaw,
+  type CloudAdminShopDTO,
+} from '../lib/cloudBackend';
+import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  signInWithGooglePopup,
+  SUPER_ADMIN_MOBILE_ID,
+} from '../lib/firebase';
 import { getTranslations } from '../lib/i18n';
 import { formatNPR } from '../lib/money';
+import {
+  printBillInvoice,
+  printDailyReport,
+  printMonthlyReport,
+} from '../lib/printableReports';
 import {
   formatNptDateTime,
   formatNptMonthLabel,
@@ -49,18 +68,20 @@ type InspectorTab = 'hisaab' | 'bills' | 'stock' | 'udhaar';
 
 export const AdminScreen: React.FC<{
   lang: Language;
+  isCloudMode?: boolean;
+  adminUid?: string | null;
   onToggleLang: (lang: Language) => void;
   onLogout: () => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
-}> = ({ lang, onToggleLang, onLogout, onNotify }) => {
+}> = ({ lang, isCloudMode = false, adminUid = null, onToggleLang, onLogout, onNotify }) => {
   const t = getTranslations(lang);
-  const [shops, setShops] = useState<AdminShopDTO[]>([]);
+  const [shops, setShops] = useState<Array<AdminShopDTO & Partial<CloudAdminShopDTO>>>([]);
   const [platformSummary, setPlatformSummary] = useState<AdminPlatformSummaryDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Selected shop for full inspection
-  const [inspectShop, setInspectShop] = useState<AdminShopDTO | null>(null);
+  const [inspectShop, setInspectShop] = useState<(AdminShopDTO & Partial<CloudAdminShopDTO>) | null>(null);
   const [inspectTab, setInspectTab] = useState<InspectorTab>('hisaab');
   const [inspectDate, setInspectDate] = useState(getNptDateString());
   const [inspectMonth, setInspectMonth] = useState(getNptMonthString());
@@ -73,6 +94,8 @@ export const AdminScreen: React.FC<{
     totalOutstandingPaisa: number;
     customers: CustomerSummaryDTO[];
   }>({ totalOutstandingPaisa: 0, customers: [] });
+  const [cloudCustomersRaw, setCloudCustomersRaw] = useState<LocalCustomerRecord[]>([]);
+  const [cloudEntriesRaw, setCloudEntriesRaw] = useState<LocalUdhaarEntryRecord[]>([]);
   const [inspectLoading, setInspectLoading] = useState(false);
 
   // Inspection modals
@@ -92,13 +115,15 @@ export const AdminScreen: React.FC<{
   const [cExpiry, setCExpiry] = useState(getNptDateOffsetString(7));
   const [cOwnerName, setCOwnerName] = useState('');
   const [cOwnerMobile, setCOwnerMobile] = useState('');
+  const [cOwnerEmail, setCOwnerEmail] = useState('');
   const [cOwnerPass, setCOwnerPass] = useState('');
   const [savingCreate, setSavingCreate] = useState(false);
 
   // Edit Plan Sheet
-  const [editTarget, setEditTarget] = useState<AdminShopDTO | null>(null);
+  const [editTarget, setEditTarget] = useState<(AdminShopDTO & Partial<CloudAdminShopDTO>) | null>(null);
   const [ePlan, setEPlan] = useState<ShopPlan>('Basic');
   const [eExpiry, setEExpiry] = useState('');
+  const [eOwnerEmail, setEOwnerEmail] = useState('');
   const [eResetPass, setEResetPass] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
 
@@ -115,50 +140,78 @@ export const AdminScreen: React.FC<{
   const loadShops = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.adminGetShops();
-      setShops(res.shops);
-      setPlatformSummary(res.platformSummary);
+      if (isCloudMode) {
+        const res = await adminListCloudShops();
+        setShops(res.shops);
+        setPlatformSummary(res.platformSummary);
+      } else {
+        const res = await api.adminGetShops();
+        setShops(res.shops);
+        setPlatformSummary(res.platformSummary);
+      }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to load shops.', 'error');
     } finally {
       setLoading(false);
     }
-  }, [onNotify]);
+  }, [isCloudMode, onNotify]);
 
   useEffect(() => {
     void loadShops();
   }, [loadShops]);
 
   const loadShopDetails = useCallback(
-    async (shopId: number, dateStr: string, monthStr: string) => {
+    async (shop: AdminShopDTO & Partial<CloudAdminShopDTO>, dateStr: string, monthStr: string) => {
       setInspectLoading(true);
       try {
-        const [ovRes, prodRes, billRes, udhRes] = await Promise.all([
-          api.adminGetShopOverview(shopId, dateStr, monthStr),
-          api.adminGetShopProducts(shopId),
-          api.adminGetShopBills(shopId),
-          api.adminGetShopUdhaar(shopId),
-        ]);
-        setOverview(ovRes);
-        setShopProducts(prodRes.products);
-        setShopBills(billRes.bills);
-        setShopUdhaar(udhRes);
+        if (isCloudMode && shop.docId) {
+          const res = await adminInspectCloudShop({
+            shopDocId: shop.docId,
+            localShopId: shop.id,
+            dateStr,
+            monthStr,
+          });
+          setOverview(res.overview);
+          setShopProducts(res.products);
+          setShopBills(res.bills);
+          setShopUdhaar(res.udhaar);
+          setCloudCustomersRaw(res.customersRaw);
+          setCloudEntriesRaw(res.entriesRaw);
+        } else {
+          const [ovRes, prodRes, billRes, udhRes] = await Promise.all([
+            api.adminGetShopOverview(shop.id, dateStr, monthStr),
+            api.adminGetShopProducts(shop.id),
+            api.adminGetShopBills(shop.id),
+            api.adminGetShopUdhaar(shop.id),
+          ]);
+          setOverview(ovRes);
+          setShopProducts(prodRes.products);
+          setShopBills(billRes.bills);
+          setShopUdhaar(udhRes);
+        }
       } catch (err) {
         onNotify(err instanceof Error ? err.message : 'Failed to load shop data.', 'error');
       } finally {
         setInspectLoading(false);
       }
     },
-    [onNotify]
+    [isCloudMode, onNotify]
   );
 
   useEffect(() => {
     if (inspectShop) {
-      void loadShopDetails(inspectShop.id, inspectDate, inspectMonth);
+      void loadShopDetails(inspectShop, inspectDate, inspectMonth);
     }
   }, [inspectShop, inspectDate, inspectMonth, loadShopDetails]);
 
   const handleOpenBill = async (shopId: number, billId: number) => {
+    if (isCloudMode) {
+      const local = shopBills.find((b) => b.id === billId);
+      if (local) {
+        setActiveBill(local);
+        return;
+      }
+    }
     try {
       const res = await api.adminGetShopBill(shopId, billId);
       setActiveBill(res.bill);
@@ -168,6 +221,13 @@ export const AdminScreen: React.FC<{
   };
 
   const handleOpenCustomer = async (shopId: number, customerId: number) => {
+    if (isCloudMode) {
+      const hist = getCloudCustomerHistoryFromRaw(customerId, cloudCustomersRaw, cloudEntriesRaw);
+      if (hist) {
+        setActiveCustomer(hist);
+        return;
+      }
+    }
     try {
       const res = await api.adminGetShopCustomerHistory(shopId, customerId);
       setActiveCustomer(res);
@@ -185,17 +245,32 @@ export const AdminScreen: React.FC<{
     e.preventDefault();
     setSavingCreate(true);
     try {
-      await api.adminCreateShop({
-        name: cName.trim(),
-        address: cAddr.trim(),
-        phone: cPhone.trim(),
-        pan: cPan.trim(),
-        plan: cPlan,
-        planExpiry: cExpiry,
-        ownerName: cOwnerName.trim(),
-        ownerMobile: cOwnerMobile.trim(),
-        ownerPassword: cOwnerPass,
-      });
+      if (isCloudMode) {
+        if (!adminUid) throw new Error('Admin session missing. Please sign in again.');
+        await adminCreateCloudShop(adminUid, {
+          name: cName.trim(),
+          address: cAddr.trim(),
+          phone: cPhone.trim(),
+          pan: cPan.trim(),
+          plan: cPlan,
+          planExpiry: cExpiry,
+          ownerName: cOwnerName.trim(),
+          ownerMobile: cOwnerMobile.trim(),
+          ownerEmail: cOwnerEmail.trim(),
+        });
+      } else {
+        await api.adminCreateShop({
+          name: cName.trim(),
+          address: cAddr.trim(),
+          phone: cPhone.trim(),
+          pan: cPan.trim(),
+          plan: cPlan,
+          planExpiry: cExpiry,
+          ownerName: cOwnerName.trim(),
+          ownerMobile: cOwnerMobile.trim(),
+          ownerPassword: cOwnerPass,
+        });
+      }
       setCreateOpen(false);
       setCName('');
       setCAddr('');
@@ -203,6 +278,7 @@ export const AdminScreen: React.FC<{
       setCPan('');
       setCOwnerName('');
       setCOwnerMobile('');
+      setCOwnerEmail('');
       setCOwnerPass('');
       await loadShops();
       onNotify('Shop created successfully.');
@@ -213,9 +289,13 @@ export const AdminScreen: React.FC<{
     }
   };
 
-  const handleToggleActive = async (shop: AdminShopDTO) => {
+  const handleToggleActive = async (shop: AdminShopDTO & Partial<CloudAdminShopDTO>) => {
     try {
-      await api.adminUpdateShop(shop.id, { isActive: !shop.isActive });
+      if (isCloudMode && shop.docId) {
+        await adminUpdateCloudShop(shop.docId, { isActive: !shop.isActive });
+      } else {
+        await api.adminUpdateShop(shop.id, { isActive: !shop.isActive });
+      }
       await loadShops();
       onNotify(shop.isActive ? `${shop.name} paused.` : `${shop.name} activated.`);
     } catch (err) {
@@ -228,11 +308,19 @@ export const AdminScreen: React.FC<{
     if (!editTarget) return;
     setSavingEdit(true);
     try {
-      await api.adminUpdateShop(editTarget.id, {
-        plan: ePlan,
-        planExpiry: eExpiry,
-        ...(eResetPass ? { newOwnerPassword: eResetPass } : {}),
-      });
+      if (isCloudMode && editTarget.docId) {
+        await adminUpdateCloudShop(editTarget.docId, {
+          plan: ePlan,
+          planExpiry: eExpiry,
+          ownerEmail: eOwnerEmail.trim(),
+        });
+      } else {
+        await api.adminUpdateShop(editTarget.id, {
+          plan: ePlan,
+          planExpiry: eExpiry,
+          ...(eResetPass ? { newOwnerPassword: eResetPass } : {}),
+        });
+      }
       setEditTarget(null);
       setEResetPass('');
       await loadShops();
@@ -249,6 +337,19 @@ export const AdminScreen: React.FC<{
     setAccCurrPass('');
     setAccNewPass('');
     setAccGoogleToken('');
+    if (isCloudMode) {
+      setAdminAccount({
+        id: 1,
+        name: 'Raaz (Super Admin)',
+        mobile: SUPER_ADMIN_MOBILE_ID,
+        hasPassword: false,
+        envManaged: true,
+        adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+      });
+      setAccName('Raaz (Super Admin)');
+      setAccMobile(SUPER_ADMIN_MOBILE_ID);
+      return;
+    }
     try {
       const res = await api.adminGetAccount();
       setAdminAccount(res.account);
@@ -504,6 +605,7 @@ export const AdminScreen: React.FC<{
                               setEditTarget(s);
                               setEPlan(s.plan);
                               setEExpiry(s.planExpiry);
+                              setEOwnerEmail(s.ownerEmail ?? '');
                               setEResetPass('');
                             }}
                             className="min-h-[44px] px-3.5 rounded-xl bg-[#F1F1EC] hover:bg-neutral-200 text-[#111814] font-bold text-xs flex items-center gap-1.5 whitespace-nowrap"
@@ -711,17 +813,28 @@ export const AdminScreen: React.FC<{
                             </div>
                           </div>
                         </div>
-                        <a
-                          href={`/api/admin/shops/${inspectShop.id}/reports/daily/pdf?date=${encodeURIComponent(
-                            inspectDate
-                          )}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="w-full min-h-[48px] px-4 rounded-xl bg-[#14532D] hover:bg-[#0F4022] text-white font-bold text-sm flex items-center justify-center gap-2"
-                        >
-                          <FileText className="w-4 h-4" />
-                          <span>{t.dailyPdfBtn}</span>
-                        </a>
+                        {isCloudMode ? (
+                          <button
+                            type="button"
+                            onClick={() => printDailyReport(overview.shop, overview.dailySummary)}
+                            className="w-full min-h-[48px] px-4 rounded-xl bg-[#14532D] hover:bg-[#0F4022] text-white font-bold text-sm flex items-center justify-center gap-2"
+                          >
+                            <FileText className="w-4 h-4" />
+                            <span>{t.dailyPdfBtn}</span>
+                          </button>
+                        ) : (
+                          <a
+                            href={`/api/admin/shops/${inspectShop.id}/reports/daily/pdf?date=${encodeURIComponent(
+                              inspectDate
+                            )}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="w-full min-h-[48px] px-4 rounded-xl bg-[#14532D] hover:bg-[#0F4022] text-white font-bold text-sm flex items-center justify-center gap-2"
+                          >
+                            <FileText className="w-4 h-4" />
+                            <span>{t.dailyPdfBtn}</span>
+                          </a>
+                        )}
                       </div>
                     ) : (
                       <div className="space-y-4">
@@ -772,17 +885,28 @@ export const AdminScreen: React.FC<{
                               </div>
                             </div>
                           </div>
-                          <a
-                            href={`/api/admin/shops/${inspectShop.id}/reports/monthly/pdf?month=${encodeURIComponent(
-                              inspectMonth
-                            )}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="w-full min-h-[48px] px-4 rounded-xl bg-[#14532D] hover:bg-[#0F4022] text-white font-bold text-sm flex items-center justify-center gap-2"
-                          >
-                            <FileText className="w-4 h-4" />
-                            <span>{t.monthlyPdfBtn}</span>
-                          </a>
+                          {isCloudMode ? (
+                            <button
+                              type="button"
+                              onClick={() => printMonthlyReport(overview.shop, overview.monthlySummary)}
+                              className="w-full min-h-[48px] px-4 rounded-xl bg-[#14532D] hover:bg-[#0F4022] text-white font-bold text-sm flex items-center justify-center gap-2"
+                            >
+                              <FileText className="w-4 h-4" />
+                              <span>{t.monthlyPdfBtn}</span>
+                            </button>
+                          ) : (
+                            <a
+                              href={`/api/admin/shops/${inspectShop.id}/reports/monthly/pdf?month=${encodeURIComponent(
+                                inspectMonth
+                              )}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="w-full min-h-[48px] px-4 rounded-xl bg-[#14532D] hover:bg-[#0F4022] text-white font-bold text-sm flex items-center justify-center gap-2"
+                            >
+                              <FileText className="w-4 h-4" />
+                              <span>{t.monthlyPdfBtn}</span>
+                            </a>
+                          )}
                         </div>
 
                         {overview.monthlySummary.dailyBreakdown.length > 0 && (
@@ -1030,15 +1154,26 @@ export const AdminScreen: React.FC<{
               </div>
             </div>
 
-            <a
-              href={`/api/admin/shops/${inspectShop.id}/bills/${activeBill.id}/pdf`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full min-h-[48px] px-4 rounded-xl bg-[#14532D] text-white font-bold text-sm flex items-center justify-center gap-2"
-            >
-              <FileText className="w-4 h-4" />
-              <span>{t.downloadPdf}</span>
-            </a>
+            {isCloudMode && overview ? (
+              <button
+                type="button"
+                onClick={() => printBillInvoice(overview.shop, activeBill)}
+                className="w-full min-h-[48px] px-4 rounded-xl bg-[#14532D] text-white font-bold text-sm flex items-center justify-center gap-2"
+              >
+                <FileText className="w-4 h-4" />
+                <span>{t.downloadPdf}</span>
+              </button>
+            ) : (
+              <a
+                href={`/api/admin/shops/${inspectShop.id}/bills/${activeBill.id}/pdf`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full min-h-[48px] px-4 rounded-xl bg-[#14532D] text-white font-bold text-sm flex items-center justify-center gap-2"
+              >
+                <FileText className="w-4 h-4" />
+                <span>{t.downloadPdf}</span>
+              </a>
+            )}
           </div>
         )}
       </BottomSheet>
@@ -1195,20 +1330,37 @@ export const AdminScreen: React.FC<{
                   className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px] font-mono"
                 />
               </div>
-              <div>
-                <label htmlFor="adm-owner-pass" className="block text-sm font-semibold text-[#111814] mb-1">
-                  {t.ownerPassword}
-                </label>
-                <input
-                  id="adm-owner-pass"
-                  type="password"
-                  minLength={6}
-                  required
-                  value={cOwnerPass}
-                  onChange={(e) => setCOwnerPass(e.target.value)}
-                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px]"
-                />
-              </div>
+              {isCloudMode ? (
+                <div>
+                  <label htmlFor="adm-owner-email" className="block text-sm font-semibold text-[#111814] mb-1">
+                    {t.ownerEmailLabel}
+                  </label>
+                  <input
+                    id="adm-owner-email"
+                    type="email"
+                    required
+                    placeholder={t.ownerEmailPlaceholder}
+                    value={cOwnerEmail}
+                    onChange={(e) => setCOwnerEmail(e.target.value)}
+                    className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px]"
+                  />
+                </div>
+              ) : (
+                <div>
+                  <label htmlFor="adm-owner-pass" className="block text-sm font-semibold text-[#111814] mb-1">
+                    {t.ownerPassword}
+                  </label>
+                  <input
+                    id="adm-owner-pass"
+                    type="password"
+                    minLength={6}
+                    required
+                    value={cOwnerPass}
+                    onChange={(e) => setCOwnerPass(e.target.value)}
+                    className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px]"
+                  />
+                </div>
+              )}
             </div>
           </div>
 
@@ -1262,19 +1414,35 @@ export const AdminScreen: React.FC<{
             </div>
           </div>
 
-          <div>
-            <label htmlFor="edit-pass" className="block text-sm font-semibold text-[#111814] mb-1">
-              {t.resetPasswordOptional}
-            </label>
-            <input
-              id="edit-pass"
-              type="password"
-              minLength={6}
-              value={eResetPass}
-              onChange={(e) => setEResetPass(e.target.value)}
-              className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px]"
-            />
-          </div>
+          {isCloudMode ? (
+            <div>
+              <label htmlFor="edit-email" className="block text-sm font-semibold text-[#111814] mb-1">
+                {t.ownerEmailLabel}
+              </label>
+              <input
+                id="edit-email"
+                type="email"
+                placeholder={t.ownerEmailPlaceholder}
+                value={eOwnerEmail}
+                onChange={(e) => setEOwnerEmail(e.target.value)}
+                className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px]"
+              />
+            </div>
+          ) : (
+            <div>
+              <label htmlFor="edit-pass" className="block text-sm font-semibold text-[#111814] mb-1">
+                {t.resetPasswordOptional}
+              </label>
+              <input
+                id="edit-pass"
+                type="password"
+                minLength={6}
+                value={eResetPass}
+                onChange={(e) => setEResetPass(e.target.value)}
+                className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px]"
+              />
+            </div>
+          )}
 
           <button
             type="submit"
@@ -1298,7 +1466,9 @@ export const AdminScreen: React.FC<{
           <form onSubmit={handleSaveAdminAccount} className="space-y-4">
             {adminAccount.envManaged && (
               <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900">
-                {t.adminEnvManagedNote}
+                {isCloudMode
+                  ? `Managed by Firebase Google Auth (${adminAccount.adminEmail}) · Mobile ID: ${adminAccount.mobile}`
+                  : t.adminEnvManagedNote}
               </div>
             )}
 

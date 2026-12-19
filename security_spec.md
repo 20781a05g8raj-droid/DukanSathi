@@ -8,6 +8,7 @@
 5. **PII Isolation**: User email and mobile are isolated in `/users/{userId}/private/{docId}` and readable only by the owning user or Super Admin.
 6. **Temporal & Ownership Immutability**: `createdAt` must equal `request.time` on create and never change on update; `ownerUid` cannot be changed after creation.
 7. **Append-Only Ledger & Terminal Cancellation**: `/udhaarEntries` cannot be updated or deleted by shopkeepers; cancelled bills (`isCancelled == true`) are terminal and locked against non-admin updates.
+8. **One-Time Shop Claiming**: Shops pre-created by Super Admin with `claimed == false` and a lowercase `ownerEmail` can only be read and claimed once by the verified Google user with that exact email, setting `ownerUid = request.auth.uid` and `claimed = true`.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Unverified Email Spoof**: Signed-in user with `email: '20781a05g8raj@gmail.com'`, `email_verified: false` reading `/shops` -> `PERMISSION_DENIED`.

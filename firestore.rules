@@ -83,7 +83,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'ownerUid', 'localShopId', 'name', 'address', 'phone', 'pan',
           'plan', 'planExpiry', 'isActive', 'language', 'ownerName', 'ownerMobile',
-          'createdAt', 'updatedAt'
+          'ownerEmail', 'claimed', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.ownerUid) &&
         (!('localShopId' in data) || (data.localShopId is int && data.localShopId >= 0)) &&
@@ -97,6 +97,8 @@ service cloud.firestore {
         data.language in ['ne', 'en'] &&
         (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 120)) &&
         (!('ownerMobile' in data) || (data.ownerMobile is string && data.ownerMobile.size() <= 32)) &&
+        (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 160)) &&
+        (!('claimed' in data) || data.claimed is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -270,10 +272,23 @@ service cloud.firestore {
 
     // Shops Workspace
     match /shops/{shopId} {
-      allow get: if isVerifiedUser() && isValidId(shopId) &&
-        (isAdmin() || existing().ownerUid == request.auth.uid);
-      allow list: if isVerifiedUser() &&
-        (isAdmin() || resource.data.ownerUid == request.auth.uid);
+      allow get: if isVerifiedUser() && isValidId(shopId) && (
+        isAdmin() ||
+        existing().ownerUid == request.auth.uid ||
+        (
+          existing().get('claimed', true) == false &&
+          existing().get('ownerEmail', '') != '' &&
+          existing().get('ownerEmail', '') == request.auth.token.email.lower()
+        )
+      );
+      allow list: if isVerifiedUser() && (
+        isAdmin() ||
+        resource.data.ownerUid == request.auth.uid ||
+        (
+          resource.data.claimed == false &&
+          resource.data.ownerEmail == request.auth.token.email.lower()
+        )
+      );
       allow create: if isVerifiedUser() && isValidId(shopId) &&
         isValidShop(incoming()) &&
         incoming().createdAt == request.time &&
@@ -281,17 +296,25 @@ service cloud.firestore {
         (incoming().ownerUid == request.auth.uid || isAdmin());
       allow update: if isVerifiedUser() && isValidId(shopId) &&
         isValidShop(incoming()) &&
-        incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
           (
             existing().ownerUid == request.auth.uid &&
+            incoming().ownerUid == existing().ownerUid &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'localShopId', 'name', 'address', 'phone', 'pan', 'language',
               'ownerName', 'ownerMobile', 'updatedAt'
             ])
+          ) ||
+          (
+            existing().get('claimed', true) == false &&
+            existing().get('ownerEmail', '') != '' &&
+            existing().get('ownerEmail', '') == request.auth.token.email.lower() &&
+            incoming().ownerUid == request.auth.uid &&
+            incoming().claimed == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'claimed', 'updatedAt'])
           )
         );
       allow delete: if isVerifiedUser() && isValidId(shopId) && isAdmin();

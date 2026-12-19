@@ -16,9 +16,10 @@ import {
   type ProductUnit,
 } from '../lib/businessRules';
 import { api, type ProductDTO } from '../lib/api';
+import { updateCloudProduct } from '../lib/cloudBackend';
 import { getTranslations } from '../lib/i18n';
 import { compressImageFile } from '../lib/imageCompress';
-import { formatNPR, paisaToRupeesNumber } from '../lib/money';
+import { formatNPR, paisaToRupeesNumber, rupeesToPaisa } from '../lib/money';
 import { syncEngine } from '../lib/syncEngine';
 import { BottomSheet, EmptyState, LoadingSkeleton, ProductThumb } from '../components/ui';
 
@@ -151,21 +152,66 @@ export const StockScreen: React.FC<{
     setSavingProduct(true);
     try {
       if (editingProduct) {
-        if (!navigator.onLine || editingProduct.id < 0) {
+        const cloudCtx = syncEngine.getCloudContext();
+        const isDemo = syncEngine.isLocalDemoMode();
+        if (!isDemo && (!navigator.onLine || editingProduct.id < 0)) {
           onNotify('Reconnect to internet to edit existing product details.', 'error');
           return;
         }
-        await api.updateProduct(editingProduct.id, {
-          name: pName.trim(),
-          company: pCompany.trim(),
-          sku: pSku.trim() ? normalizeSku(pSku) : '',
-          costPrice: Number(pCost),
-          sellPrice: Number(pSell),
-          lowStockLimit: Number(pLimit),
-          unit: pUnit,
-          photo: pPhoto,
-        });
-        onRefresh();
+        const skuClean = pSku.trim() ? normalizeSku(pSku) : editingProduct.sku;
+        const costP = rupeesToPaisa(Number(pCost));
+        const sellP = rupeesToPaisa(Number(pSell));
+        const limitNum = Number(pLimit);
+        if (isDemo) {
+          await syncEngine.updateLocalProductDirect({
+            ...editingProduct,
+            name: pName.trim(),
+            company: pCompany.trim(),
+            sku: skuClean,
+            costPricePaisa: costP,
+            sellPricePaisa: sellP,
+            lowStockLimit: limitNum,
+            isLowStock: editingProduct.stock <= limitNum,
+            unit: pUnit,
+            photo: pPhoto,
+            updatedAt: new Date().toISOString(),
+          });
+        } else if (cloudCtx) {
+          await updateCloudProduct(cloudCtx.shopDocId, cloudCtx.ownerUid, editingProduct.id, {
+            name: pName.trim(),
+            company: pCompany.trim(),
+            sku: skuClean,
+            costPrice: Number(pCost),
+            sellPrice: Number(pSell),
+            lowStockLimit: limitNum,
+            unit: pUnit,
+          });
+          await syncEngine.updateLocalProductDirect({
+            ...editingProduct,
+            name: pName.trim(),
+            company: pCompany.trim(),
+            sku: skuClean,
+            costPricePaisa: costP,
+            sellPricePaisa: sellP,
+            lowStockLimit: limitNum,
+            isLowStock: editingProduct.stock <= limitNum,
+            unit: pUnit,
+            photo: pPhoto,
+            updatedAt: new Date().toISOString(),
+          });
+        } else {
+          await api.updateProduct(editingProduct.id, {
+            name: pName.trim(),
+            company: pCompany.trim(),
+            sku: pSku.trim() ? normalizeSku(pSku) : '',
+            costPrice: Number(pCost),
+            sellPrice: Number(pSell),
+            lowStockLimit: limitNum,
+            unit: pUnit,
+            photo: pPhoto,
+          });
+          onRefresh();
+        }
         onNotify('Product updated.');
       } else {
         await syncEngine.createProductOfflineFirst({
@@ -191,15 +237,26 @@ export const StockScreen: React.FC<{
 
   const handleDeactivate = async () => {
     if (!editingProduct) return;
-    if (!navigator.onLine || editingProduct.id < 0) {
+    const cloudCtx = syncEngine.getCloudContext();
+    const isDemo = syncEngine.isLocalDemoMode();
+    if (!isDemo && (!navigator.onLine || editingProduct.id < 0)) {
       onNotify('Reconnect to internet to deactivate a product.', 'error');
       return;
     }
     setSavingProduct(true);
     try {
-      await api.deactivateProduct(editingProduct.id);
+      if (isDemo) {
+        await syncEngine.updateLocalProductDirect({ ...editingProduct, isActive: false });
+      } else if (cloudCtx) {
+        await updateCloudProduct(cloudCtx.shopDocId, cloudCtx.ownerUid, editingProduct.id, {
+          isActive: false,
+        });
+        await syncEngine.updateLocalProductDirect({ ...editingProduct, isActive: false });
+      } else {
+        await api.deactivateProduct(editingProduct.id);
+        onRefresh();
+      }
       setProductSheetOpen(false);
-      onRefresh();
       onNotify('Product deactivated.');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not deactivate product.', 'error');

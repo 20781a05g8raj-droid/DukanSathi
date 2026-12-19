@@ -16,6 +16,31 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
 export const BOOTSTRAP_ADMIN_EMAIL = '20781a05g8raj@gmail.com';
+export const SUPER_ADMIN_MOBILE_ID = '9811110703';
+export const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
+
+export function formatFirebaseAuthError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+
+  if (code === 'auth/unauthorized-domain' || raw.includes('auth/unauthorized-domain')) {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    return `Domain "${host}" is not authorized in Firebase Auth. Add it under Firebase Console → Authentication → Settings → Authorized domains (${FIREBASE_AUTH_SETTINGS_URL}).`;
+  }
+  if (code === 'auth/popup-closed-by-user' || raw.includes('auth/popup-closed-by-user')) {
+    return 'Google sign-in popup was closed before completing.';
+  }
+  if (code === 'auth/popup-blocked' || raw.includes('auth/popup-blocked')) {
+    return 'Popup blocked by browser. Please allow popups for this site and try again.';
+  }
+  if (code === 'auth/network-request-failed' || raw.includes('auth/network-request-failed')) {
+    return 'Network error while connecting to Google. Check your internet connection.';
+  }
+  return raw || 'Google sign-in failed. Please try again.';
+}
 
 export enum OperationType {
   CREATE = 'create',

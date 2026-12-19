@@ -374,7 +374,7 @@ test('Super Admin Google login, role-scoped loginMode, and Admin ID & Password u
     assert.equal(goodGoogle.status, 200);
     const googleJson = (await goodGoogle.json()) as { user: { role: string; mobile: string } };
     assert.equal(googleJson.user.role, 'admin');
-    assert.equal(googleJson.user.mobile, '9800000000');
+    assert.equal(googleJson.user.mobile, '9811110703');
 
     // 3. Shop owner cannot access /api/admin/account
     const shopLogin = await shopOwner.req('/api/auth/login', {
@@ -448,7 +448,7 @@ test('Super Admin Google login, role-scoped loginMode, and Admin ID & Password u
       method: 'PATCH',
       body: JSON.stringify({
         name: 'Raaz Super Admin',
-        mobile: '9800000000',
+        mobile: '9811110703',
         newPassword: 'newPass456',
         googleIdToken: 'valid-admin-google-token',
       }),
@@ -463,7 +463,7 @@ test('Super Admin Google login, role-scoped loginMode, and Admin ID & Password u
 
     const newLoginOk = await new CookieClient(baseUrl).req('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ mobile: '9800000000', password: 'newPass456', loginMode: 'admin' }),
+      body: JSON.stringify({ mobile: '9811110703', password: 'newPass456', loginMode: 'admin' }),
     });
     assert.equal(newLoginOk.status, 200);
   } finally {

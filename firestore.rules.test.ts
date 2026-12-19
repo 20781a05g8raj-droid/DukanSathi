@@ -47,6 +47,10 @@ function validateBlueprintPayloads() {
       rules.includes('match /udhaarEntries/{entryId}'),
     'Missing append-only udhaarEntries guard'
   );
+  assert.ok(
+    rules.includes("incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'claimed', 'updatedAt'])"),
+    'Missing one-time ownerEmail shop claiming guard'
+  );
 }
 
 test('Firestore rules satisfy Eight Pillars, blueprint coverage, and Dirty Dozen defenses', () => {

@@ -83,7 +83,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'ownerUid', 'localShopId', 'name', 'address', 'phone', 'pan',
           'plan', 'planExpiry', 'isActive', 'language', 'ownerName', 'ownerMobile',
-          'createdAt', 'updatedAt'
+          'ownerEmail', 'claimed', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.ownerUid) &&
         (!('localShopId' in data) || (data.localShopId is int && data.localShopId >= 0)) &&
@@ -97,6 +97,8 @@ service cloud.firestore {
         data.language in ['ne', 'en'] &&
         (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 120)) &&
         (!('ownerMobile' in data) || (data.ownerMobile is string && data.ownerMobile.size() <= 32)) &&
+        (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 160)) &&
+        (!('claimed' in data) || data.claimed is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -208,21 +210,22 @@ service cloud.firestore {
 
     // Admins allowlist
     match /admins/{userId} {
-      allow get: if isValidId(userId) && isAdmin();
+      allow get: if isVerifiedUser() && isValidId(userId) && isAdmin();
       allow list: if isAdmin();
-      allow create: if isValidId(userId) && isAdmin() &&
+      allow create: if isVerifiedUser() && isValidId(userId) &&
         isValidAdminUser(incoming()) &&
         incoming().uid == userId &&
-        incoming().createdAt == request.time;
+        incoming().createdAt == request.time &&
+        isAdmin();
       allow update: if false;
-      allow delete: if isValidId(userId) && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(userId) && isAdmin();
     }
 
     // Public/non-PII User Profiles
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
-      allow create: if isValidId(userId) &&
+      allow create: if isVerifiedUser() && isValidId(userId) &&
         isValidUserProfile(incoming()) &&
         incoming().uid == userId &&
         incoming().createdAt == request.time &&
@@ -231,7 +234,7 @@ service cloud.firestore {
           (isOwner(userId) && incoming().role in ['owner', 'staff']) ||
           isAdmin()
         );
-      allow update: if isValidId(userId) &&
+      allow update: if isVerifiedUser() && isValidId(userId) &&
         isValidUserProfile(incoming()) &&
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
@@ -244,67 +247,90 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'activeShopId', 'updatedAt'])
           )
         );
-      allow delete: if isValidId(userId) && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(userId) && isAdmin();
 
       // PII Isolated Private Subcollection
       match /private/{docId} {
-        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
-        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.uid == request.auth.uid;
-        allow create: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin()) &&
+        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.uid == request.auth.uid;
+        allow create: if isVerifiedUser() && isValidId(userId) && isValidId(docId) &&
           isValidUserPrivateInfo(incoming()) &&
           incoming().uid == userId &&
           incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
-        allow update: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin()) &&
+          incoming().updatedAt == request.time &&
+          (isOwner(userId) || isAdmin());
+        allow update: if isVerifiedUser() && isValidId(userId) && isValidId(docId) &&
           isValidUserPrivateInfo(incoming()) &&
           incoming().uid == existing().uid &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'mobile', 'updatedAt']);
-        allow delete: if isValidId(userId) && isValidId(docId) && isAdmin();
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'mobile', 'updatedAt']) &&
+          (isOwner(userId) || isAdmin());
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(docId) && isAdmin();
       }
     }
 
     // Shops Workspace
     match /shops/{shopId} {
-      allow get: if isValidId(shopId) && isVerifiedUser() &&
-        (isAdmin() || existing().ownerUid == request.auth.uid);
-      allow list: if isVerifiedUser() &&
-        (isAdmin() || resource.data.ownerUid == request.auth.uid);
-      allow create: if isValidId(shopId) && isVerifiedUser() &&
+      allow get: if isVerifiedUser() && isValidId(shopId) && (
+        isAdmin() ||
+        existing().ownerUid == request.auth.uid ||
+        (
+          existing().get('claimed', true) == false &&
+          existing().get('ownerEmail', '') != '' &&
+          existing().get('ownerEmail', '') == request.auth.token.email.lower()
+        )
+      );
+      allow list: if isVerifiedUser() && (
+        isAdmin() ||
+        resource.data.ownerUid == request.auth.uid ||
+        (
+          resource.data.claimed == false &&
+          resource.data.ownerEmail == request.auth.token.email.lower()
+        )
+      );
+      allow create: if isVerifiedUser() && isValidId(shopId) &&
         isValidShop(incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (incoming().ownerUid == request.auth.uid || isAdmin());
-      allow update: if isValidId(shopId) && isVerifiedUser() &&
+      allow update: if isVerifiedUser() && isValidId(shopId) &&
         isValidShop(incoming()) &&
-        incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
           (
             existing().ownerUid == request.auth.uid &&
+            incoming().ownerUid == existing().ownerUid &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'localShopId', 'name', 'address', 'phone', 'pan', 'language',
               'ownerName', 'ownerMobile', 'updatedAt'
             ])
+          ) ||
+          (
+            existing().get('claimed', true) == false &&
+            existing().get('ownerEmail', '') != '' &&
+            existing().get('ownerEmail', '') == request.auth.token.email.lower() &&
+            incoming().ownerUid == request.auth.uid &&
+            incoming().claimed == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'claimed', 'updatedAt'])
           )
         );
-      allow delete: if isValidId(shopId) && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(shopId) && isAdmin();
 
       // Products Subcollection
       match /products/{productId} {
-        allow get: if isValidId(shopId) && isValidId(productId) &&
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(productId) &&
           (isAdmin() || (isShopOwner(shopId) && existing().ownerUid == request.auth.uid));
-        allow list: if isValidId(shopId) && isVerifiedUser() &&
+        allow list: if isVerifiedUser() && isValidId(shopId) &&
           (isAdmin() || (resource.data.ownerUid == request.auth.uid && isShopOwner(shopId)));
-        allow create: if isValidId(shopId) && isValidId(productId) &&
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(productId) &&
           isValidProduct(incoming()) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           (isAdmin() || (incoming().ownerUid == request.auth.uid && isShopOwner(shopId)));
-        allow update: if isValidId(shopId) && isValidId(productId) &&
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(productId) &&
           isValidProduct(incoming()) &&
           incoming().ownerUid == existing().ownerUid &&
           incoming().createdAt == existing().createdAt &&
@@ -319,21 +345,21 @@ service cloud.firestore {
               ])
             )
           );
-        allow delete: if isValidId(shopId) && isValidId(productId) && isAdmin();
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(productId) && isAdmin();
       }
 
       // Bills / Record-Only Subcollection
       match /bills/{billId} {
-        allow get: if isValidId(shopId) && isValidId(billId) &&
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(billId) &&
           (isAdmin() || (isShopOwner(shopId) && existing().ownerUid == request.auth.uid));
-        allow list: if isValidId(shopId) && isVerifiedUser() &&
+        allow list: if isVerifiedUser() && isValidId(shopId) &&
           (isAdmin() || (resource.data.ownerUid == request.auth.uid && isShopOwner(shopId)));
-        allow create: if isValidId(shopId) && isValidId(billId) &&
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(billId) &&
           isValidBill(incoming()) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           (isAdmin() || (incoming().ownerUid == request.auth.uid && isShopOwner(shopId)));
-        allow update: if isValidId(shopId) && isValidId(billId) &&
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(billId) &&
           isValidBill(incoming()) &&
           incoming().ownerUid == existing().ownerUid &&
           incoming().createdAt == existing().createdAt &&
@@ -350,38 +376,40 @@ service cloud.firestore {
               )
             )
           );
-        allow delete: if isValidId(shopId) && isValidId(billId) && isAdmin();
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(billId) && isAdmin();
 
         // Bill Line Items Subcollection (prevents unbounded array fields on Bill)
         match /items/{itemId} {
-          allow get: if isValidId(shopId) && isValidId(billId) && isValidId(itemId) &&
+          allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(billId) && isValidId(itemId) &&
             (isAdmin() || (isShopOwner(shopId) && existing().ownerUid == request.auth.uid));
-          allow list: if isValidId(shopId) && isValidId(billId) && isVerifiedUser() &&
+          allow list: if isVerifiedUser() && isValidId(shopId) && isValidId(billId) &&
             (isAdmin() || (resource.data.ownerUid == request.auth.uid && isShopOwner(shopId)));
-          allow create: if isValidId(shopId) && isValidId(billId) && isValidId(itemId) &&
+          allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(billId) && isValidId(itemId) &&
             isValidBillItem(incoming()) &&
             incoming().createdAt == request.time &&
             existsAfter(/databases/$(database)/documents/shops/$(shopId)/bills/$(billId)) &&
             (isAdmin() || (incoming().ownerUid == request.auth.uid && isShopOwner(shopId)));
-          allow update: if isValidId(shopId) && isValidId(billId) && isValidId(itemId) &&
+          allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(billId) && isValidId(itemId) &&
             isValidBillItem(incoming()) &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().createdAt == existing().createdAt &&
             isAdmin();
-          allow delete: if isValidId(shopId) && isValidId(billId) && isValidId(itemId) && isAdmin();
+          allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(billId) && isValidId(itemId) && isAdmin();
         }
       }
 
       // Udhaar Customers Subcollection
       match /customers/{customerId} {
-        allow get: if isValidId(shopId) && isValidId(customerId) &&
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(customerId) &&
           (isAdmin() || (isShopOwner(shopId) && existing().ownerUid == request.auth.uid));
-        allow list: if isValidId(shopId) && isVerifiedUser() &&
+        allow list: if isVerifiedUser() && isValidId(shopId) &&
           (isAdmin() || (resource.data.ownerUid == request.auth.uid && isShopOwner(shopId)));
-        allow create: if isValidId(shopId) && isValidId(customerId) &&
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(customerId) &&
           isValidUdhaarCustomer(incoming()) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           (isAdmin() || (incoming().ownerUid == request.auth.uid && isShopOwner(shopId)));
-        allow update: if isValidId(shopId) && isValidId(customerId) &&
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(customerId) &&
           isValidUdhaarCustomer(incoming()) &&
           incoming().ownerUid == existing().ownerUid &&
           incoming().createdAt == existing().createdAt &&
@@ -395,23 +423,25 @@ service cloud.firestore {
               ])
             )
           );
-        allow delete: if isValidId(shopId) && isValidId(customerId) && isAdmin();
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(customerId) && isAdmin();
       }
 
       // Udhaar Entries Subcollection (Append-Only for Shopkeepers)
       match /udhaarEntries/{entryId} {
-        allow get: if isValidId(shopId) && isValidId(entryId) &&
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(entryId) &&
           (isAdmin() || (isShopOwner(shopId) && existing().ownerUid == request.auth.uid));
-        allow list: if isValidId(shopId) && isVerifiedUser() &&
+        allow list: if isVerifiedUser() && isValidId(shopId) &&
           (isAdmin() || (resource.data.ownerUid == request.auth.uid && isShopOwner(shopId)));
-        allow create: if isValidId(shopId) && isValidId(entryId) &&
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(entryId) &&
           isValidUdhaarEntry(incoming()) &&
           incoming().createdAt == request.time &&
           (isAdmin() || (incoming().ownerUid == request.auth.uid && isShopOwner(shopId)));
-        allow update: if isValidId(shopId) && isValidId(entryId) &&
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(entryId) &&
           isValidUdhaarEntry(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
           isAdmin();
-        allow delete: if isValidId(shopId) && isValidId(entryId) && isAdmin();
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(entryId) && isAdmin();
       }
     }
   }

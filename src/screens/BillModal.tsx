@@ -7,8 +7,10 @@ import {
   type UserRole,
 } from '../lib/businessRules';
 import { api, type BillDTO, type ShopDTO } from '../lib/api';
+import { cancelCloudBill } from '../lib/cloudBackend';
 import { getTranslations } from '../lib/i18n';
 import { formatNPR } from '../lib/money';
+import { printBillInvoice } from '../lib/printableReports';
 import { useOnlineStatus } from '../lib/pwa';
 import { syncEngine } from '../lib/syncEngine';
 import { formatNptDateTime, getNptDateString } from '../lib/timezone';
@@ -33,10 +35,17 @@ export const BillModal: React.FC<{
 
   if (!bill) return null;
 
+  const cloudCtx = syncEngine.getCloudContext();
+  const isDemo = syncEngine.isLocalDemoMode();
+  const isClientStandalone = Boolean(cloudCtx) || isDemo;
+
   const isSyncedBill = bill.id > 0;
   const todayNpt = getNptDateString();
   const canCancel =
-    isOnline && isSyncedBill && userRole === 'owner' && !bill.isCancelled && bill.nptDate === todayNpt;
+    (isDemo || (isOnline && isSyncedBill)) &&
+    userRole === 'owner' &&
+    !bill.isCancelled &&
+    bill.nptDate === todayNpt;
   const items = bill.items ?? [];
 
   const whatsappText = buildBillWhatsAppText({
@@ -69,11 +78,22 @@ export const BillModal: React.FC<{
     }
     setCancelling(true);
     try {
-      const res = await api.cancelBill(bill.id, cancelReason.trim());
+      let updated: BillDTO;
+      if (isDemo) {
+        updated = { ...bill, isCancelled: true, cancelReason: cancelReason.trim() };
+        await syncEngine.updateLocalBillDirect(updated);
+      } else if (cloudCtx) {
+        updated = await cancelCloudBill(cloudCtx.shopDocId, cloudCtx.ownerUid, bill, cancelReason.trim());
+        await syncEngine.updateLocalBillDirect(updated);
+        void syncEngine.syncNow();
+      } else {
+        const res = await api.cancelBill(bill.id, cancelReason.trim());
+        updated = res.bill;
+        void syncEngine.syncNow();
+      }
       setShowCancelForm(false);
       setCancelReason('');
-      void syncEngine.syncNow();
-      onBillCancelled(res.bill);
+      onBillCancelled(updated);
       onNotify('Bill cancelled and stock restored.');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to cancel bill.', 'error');
@@ -193,7 +213,16 @@ export const BillModal: React.FC<{
             <span>{t.shareWhatsApp}</span>
           </a>
 
-          {isOnline && isSyncedBill ? (
+          {isClientStandalone ? (
+            <button
+              type="button"
+              onClick={() => printBillInvoice(shop, bill)}
+              className="min-h-[52px] px-4 rounded-xl bg-[#14532D] hover:bg-[#0F4022] text-white font-bold text-sm flex items-center justify-center gap-2 transition text-center"
+            >
+              <FileText className="w-5 h-5 shrink-0" />
+              <span>{t.downloadPdf}</span>
+            </button>
+          ) : isOnline && isSyncedBill ? (
             <a
               href={pdfHref}
               target="_blank"

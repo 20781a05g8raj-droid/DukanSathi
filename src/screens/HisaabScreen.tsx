@@ -11,6 +11,7 @@ import { api, type BillDTO, type ShopDTO } from '../lib/api';
 import { getTranslations } from '../lib/i18n';
 import { computeLocalDailyReport, computeLocalMonthlyReport } from '../lib/localReports';
 import { formatNPR } from '../lib/money';
+import { printDailyReport, printMonthlyReport } from '../lib/printableReports';
 import { syncEngine, useSyncSnapshot } from '../lib/syncEngine';
 import {
   formatNptMonthLabel,
@@ -45,6 +46,7 @@ export const HisaabScreen: React.FC<{
   const [activeBill, setActiveBill] = useState<BillDTO | null>(null);
 
   const { status: syncStatus, snapshot } = useSyncSnapshot();
+  const isStandalone = Boolean(syncEngine.getCloudContext()) || syncEngine.isLocalDemoMode();
 
   const r = useMemo(
     () =>
@@ -232,7 +234,16 @@ export const HisaabScreen: React.FC<{
 
             {/* Daily PDF + WhatsApp Report Actions */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-              {syncStatus.isOnline ? (
+              {isStandalone ? (
+                <button
+                  type="button"
+                  onClick={() => printDailyReport(shop, r)}
+                  className="min-h-[52px] px-4 rounded-xl bg-[#14532D] hover:bg-[#0F4022] text-white font-bold text-sm flex items-center justify-center gap-2 transition"
+                >
+                  <FileText className="w-5 h-5" />
+                  <span>{t.dailyPdfBtn}</span>
+                </button>
+              ) : syncStatus.isOnline ? (
                 <a
                   href={`/api/reports/daily/pdf?date=${encodeURIComponent(selectedDate)}`}
                   target="_blank"
@@ -439,7 +450,16 @@ export const HisaabScreen: React.FC<{
 
             {/* Monthly PDF + WhatsApp Report Actions */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-              {syncStatus.isOnline ? (
+              {isStandalone ? (
+                <button
+                  type="button"
+                  onClick={() => printMonthlyReport(shop, m)}
+                  className="min-h-[52px] px-4 rounded-xl bg-[#14532D] hover:bg-[#0F4022] text-white font-bold text-sm flex items-center justify-center gap-2 transition"
+                >
+                  <FileText className="w-5 h-5" />
+                  <span>{t.monthlyPdfBtn}</span>
+                </button>
+              ) : syncStatus.isOnline ? (
                 <a
                   href={`/api/reports/monthly/pdf?month=${encodeURIComponent(selectedMonth)}`}
                   target="_blank"

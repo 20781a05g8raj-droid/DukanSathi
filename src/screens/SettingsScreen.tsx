@@ -3,9 +3,15 @@ import { Camera, Cloud, LogOut, RefreshCw, Store, Unlink } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { Language } from '../lib/businessRules';
 import { api, type ShopDTO } from '../lib/api';
+import { updateCloudShopDetails } from '../lib/cloudBackend';
 import { getTranslations } from '../lib/i18n';
 import { compressImageFile } from '../lib/imageCompress';
-import { signInWithGooglePopup, signOutFirebase, subscribeFirebaseAuth } from '../lib/firebase';
+import {
+  formatFirebaseAuthError,
+  signInWithGooglePopup,
+  signOutFirebase,
+  subscribeFirebaseAuth,
+} from '../lib/firebase';
 import { pushShopWorkspaceToCloud } from '../lib/firestoreSync';
 import { syncEngine } from '../lib/syncEngine';
 import { PWAInstallButton } from '../components/ui';
@@ -32,6 +38,9 @@ export const SettingsScreen: React.FC<{
 
   const [cloudUser, setCloudUser] = useState<User | null>(null);
   const [cloudSyncing, setCloudSyncing] = useState(false);
+  const cloudCtx = syncEngine.getCloudContext();
+  const isDemo = syncEngine.isLocalDemoMode();
+  const isStandalone = Boolean(cloudCtx) || isDemo;
 
   useEffect(() => {
     return subscribeFirebaseAuth((u) => setCloudUser(u));
@@ -49,7 +58,7 @@ export const SettingsScreen: React.FC<{
       });
       onNotify(t.cloudSyncSuccess);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to connect cloud backup.', 'error');
+      onNotify(formatFirebaseAuthError(err), 'error');
     } finally {
       setCloudSyncing(false);
     }
@@ -96,15 +105,37 @@ export const SettingsScreen: React.FC<{
     e.preventDefault();
     setSavingShop(true);
     try {
-      const res = await api.updateShop({
+      const updatedLocal: ShopDTO = {
+        ...shop,
         name: name.trim(),
         address: address.trim(),
         phone: phone.trim(),
         pan: pan.trim(),
         logo,
-      });
-      onShopUpdated(res.shop);
-      onNotify('Shop details saved.');
+      };
+      if (isDemo) {
+        onShopUpdated(updatedLocal);
+        onNotify('Shop details saved.');
+      } else if (cloudCtx) {
+        await updateCloudShopDetails(cloudCtx.shopDocId, {
+          name: updatedLocal.name,
+          address: updatedLocal.address,
+          phone: updatedLocal.phone,
+          pan: updatedLocal.pan,
+        });
+        onShopUpdated(updatedLocal);
+        onNotify('Shop details saved.');
+      } else {
+        const res = await api.updateShop({
+          name: updatedLocal.name,
+          address: updatedLocal.address,
+          phone: updatedLocal.phone,
+          pan: updatedLocal.pan,
+          logo,
+        });
+        onShopUpdated(res.shop);
+        onNotify('Shop details saved.');
+      }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to save shop details.', 'error');
     } finally {
@@ -313,46 +344,48 @@ export const SettingsScreen: React.FC<{
         </button>
       </form>
 
-      {/* Change Password */}
-      <form onSubmit={handleChangePassword} className="bg-white rounded-2xl border border-black/10 p-5 space-y-4">
-        <h2 className="text-base font-bold text-[#111814]">{t.changePasswordHeading}</h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label htmlFor="set-curr-pass" className="block text-sm font-semibold text-[#111814] mb-1">
-              {t.currentPassword}
-            </label>
-            <input
-              id="set-curr-pass"
-              type="password"
-              required
-              value={currPass}
-              onChange={(e) => setCurrPass(e.target.value)}
-              className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px]"
-            />
+      {/* Change Password (only shown in legacy mobile/password server mode) */}
+      {!isStandalone && (
+        <form onSubmit={handleChangePassword} className="bg-white rounded-2xl border border-black/10 p-5 space-y-4">
+          <h2 className="text-base font-bold text-[#111814]">{t.changePasswordHeading}</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="set-curr-pass" className="block text-sm font-semibold text-[#111814] mb-1">
+                {t.currentPassword}
+              </label>
+              <input
+                id="set-curr-pass"
+                type="password"
+                required
+                value={currPass}
+                onChange={(e) => setCurrPass(e.target.value)}
+                className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px]"
+              />
+            </div>
+            <div>
+              <label htmlFor="set-new-pass" className="block text-sm font-semibold text-[#111814] mb-1">
+                {t.newPassword}
+              </label>
+              <input
+                id="set-new-pass"
+                type="password"
+                required
+                minLength={6}
+                value={newPass}
+                onChange={(e) => setNewPass(e.target.value)}
+                className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px]"
+              />
+            </div>
           </div>
-          <div>
-            <label htmlFor="set-new-pass" className="block text-sm font-semibold text-[#111814] mb-1">
-              {t.newPassword}
-            </label>
-            <input
-              id="set-new-pass"
-              type="password"
-              required
-              minLength={6}
-              value={newPass}
-              onChange={(e) => setNewPass(e.target.value)}
-              className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px]"
-            />
-          </div>
-        </div>
-        <button
-          type="submit"
-          disabled={savingPass}
-          className="min-h-[48px] px-5 rounded-xl bg-[#F1F1EC] hover:bg-neutral-200 text-[#111814] font-bold text-sm transition"
-        >
-          {t.updatePassword}
-        </button>
-      </form>
+          <button
+            type="submit"
+            disabled={savingPass}
+            className="min-h-[48px] px-5 rounded-xl bg-[#F1F1EC] hover:bg-neutral-200 text-[#111814] font-bold text-sm transition"
+          >
+            {t.updatePassword}
+          </button>
+        </form>
+      )}
 
       {/* Logout */}
       <button

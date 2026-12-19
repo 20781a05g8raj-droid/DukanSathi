@@ -35,6 +35,11 @@ import {
 import { getNptDateString } from './timezone';
 import { auth } from './firebase';
 import { pushShopWorkspaceToCloud } from './firestoreSync';
+import {
+  pullCloudShopSnapshot,
+  pushCloudSyncOperations,
+} from './cloudBackend';
+import { buildDemoShopSnapshot, DEMO_SHOP_ID } from './demoSeed';
 
 export interface SyncStatusState {
   isOnline: boolean;
@@ -68,6 +73,8 @@ export function generateClientUuid(): string {
 class OfflineSyncManager {
   private shopId: number | null = null;
   private activeShopMeta: ShopDTO | null = null;
+  private cloudContext: { shopDocId: string; ownerUid: string } | null = null;
+  private isDemoMode = false;
   private snapshot: ShopOfflineSnapshot = {
     products: [],
     customers: [],
@@ -111,8 +118,43 @@ class OfflineSyncManager {
     return this.snapshot;
   }
 
+  getCloudContext(): { shopDocId: string; ownerUid: string } | null {
+    return this.cloudContext;
+  }
+
+  isLocalDemoMode(): boolean {
+    return this.isDemoMode;
+  }
+
+  setCloudContext(ctx: { shopDocId: string; ownerUid: string } | null) {
+    this.cloudContext = ctx;
+  }
+
   setActiveShopMeta(shop: ShopDTO | null) {
     this.activeShopMeta = shop;
+  }
+
+  async updateLocalProductDirect(updated: ProductDTO) {
+    if (!this.shopId) return;
+    this.snapshot = {
+      ...this.snapshot,
+      products: this.snapshot.products
+        .map((p) => (p.id === updated.id ? updated : p))
+        .filter((p) => p.isActive)
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    };
+    await upsertLocalProduct(this.shopId, updated);
+    this.emit();
+  }
+
+  async updateLocalBillDirect(updated: BillDTO) {
+    if (!this.shopId) return;
+    this.snapshot = {
+      ...this.snapshot,
+      bills: this.snapshot.bills.map((b) => (b.id === updated.id ? updated : b)),
+    };
+    await upsertLocalBill(this.shopId, updated);
+    this.emit();
   }
 
   private attachBrowserListeners() {
@@ -145,14 +187,24 @@ class OfflineSyncManager {
     }, 12000);
   }
 
-  async initShop(shopId: number): Promise<ShopOfflineSnapshot> {
+  async initShop(
+    shopId: number,
+    options?: { cloudContext?: { shopDocId: string; ownerUid: string } | null; demoMode?: boolean }
+  ): Promise<ShopOfflineSnapshot> {
     this.shopId = shopId;
+    this.cloudContext = options?.cloudContext ?? null;
+    this.isDemoMode = Boolean(options?.demoMode) || shopId === DEMO_SHOP_ID;
     this.productUuidByLocalId.clear();
 
-    const [localSnap, queue] = await Promise.all([
+    let [localSnap, queue] = await Promise.all([
       readShopOfflineSnapshot(shopId),
       getSyncQueue(shopId),
     ]);
+
+    if (this.isDemoMode && localSnap.products.length === 0 && localSnap.bills.length === 0) {
+      localSnap = buildDemoShopSnapshot();
+      await saveShopOfflineSnapshot(shopId, localSnap);
+    }
 
     for (const q of queue) {
       if (q.opType === 'product_create' && typeof q.payload.tempLocalId === 'number') {
@@ -164,12 +216,12 @@ class OfflineSyncManager {
     this.syncStatus = {
       ...this.syncStatus,
       isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
-      pendingCount: queue.length,
+      pendingCount: this.isDemoMode ? 0 : queue.length,
       lastSyncedAt: localSnap.lastSyncedAt,
     };
     this.emit();
 
-    if (typeof navigator === 'undefined' || navigator.onLine) {
+    if (!this.isDemoMode && (typeof navigator === 'undefined' || navigator.onLine)) {
       await this.syncNow();
     }
 
@@ -179,6 +231,8 @@ class OfflineSyncManager {
   clearShop() {
     this.shopId = null;
     this.activeShopMeta = null;
+    this.cloudContext = null;
+    this.isDemoMode = false;
     this.productUuidByLocalId.clear();
     this.snapshot = {
       products: [],
@@ -198,7 +252,11 @@ class OfflineSyncManager {
   }
 
   async refreshPendingCount(): Promise<number> {
-    if (!this.shopId) return 0;
+    if (!this.shopId || this.isDemoMode) {
+      this.syncStatus = { ...this.syncStatus, pendingCount: 0 };
+      this.emit();
+      return 0;
+    }
     const queue = await getSyncQueue(this.shopId);
     this.syncStatus = { ...this.syncStatus, pendingCount: queue.length };
     this.emit();
@@ -207,6 +265,18 @@ class OfflineSyncManager {
 
   async syncNow(): Promise<void> {
     if (!this.shopId) return;
+    if (this.isDemoMode) {
+      this.syncStatus = {
+        ...this.syncStatus,
+        isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+        isSyncing: false,
+        pendingCount: 0,
+        lastSyncedAt: new Date().toISOString(),
+        lastSyncError: null,
+      };
+      this.emit();
+      return;
+    }
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       this.syncStatus = { ...this.syncStatus, isOnline: false };
       this.emit();
@@ -217,11 +287,71 @@ class OfflineSyncManager {
     }
 
     const targetShopId = this.shopId;
+    const cloudCtx = this.cloudContext;
     this.activeSyncPromise = (async () => {
       this.syncStatus = { ...this.syncStatus, isSyncing: true, lastSyncError: null };
       this.emit();
 
       try {
+        if (cloudCtx) {
+          // Pure Firebase Firestore mode (works standalone on Vercel!)
+          for (let pass = 0; pass < 4; pass++) {
+            const queue = await getSyncQueue(targetShopId);
+            if (queue.length === 0) break;
+            const results = await pushCloudSyncOperations({
+              shopDocId: cloudCtx.shopDocId,
+              ownerUid: cloudCtx.ownerUid,
+              localShopId: targetShopId,
+              items: queue.map((q) => ({
+                clientUuid: q.clientUuid,
+                opType: q.opType,
+                createdAt: q.createdAt,
+                nptDate: q.nptDate,
+                payload: q.payload,
+              })),
+              currentSnapshot: this.snapshot,
+            });
+            const acked: string[] = [];
+            for (const res of results) {
+              if (res.status === 'synced' || res.status === 'already_synced') {
+                acked.push(res.clientUuid);
+              } else if (res.error) {
+                await markSyncItemError(res.clientUuid, res.error);
+              }
+            }
+            if (acked.length > 0) {
+              await removeSyncItems(acked);
+            } else {
+              break;
+            }
+          }
+
+          const remaining = await getSyncQueue(targetShopId);
+          if (remaining.length === 0) {
+            const pulled = await pullCloudShopSnapshot({
+              shopDocId: cloudCtx.shopDocId,
+              ownerUid: cloudCtx.ownerUid,
+              localShopId: targetShopId,
+            });
+            await saveShopOfflineSnapshot(targetShopId, pulled.snapshot);
+            if (this.shopId === targetShopId) {
+              this.snapshot = pulled.snapshot;
+              this.productUuidByLocalId.clear();
+            }
+          }
+
+          const finalQueue = await getSyncQueue(targetShopId);
+          this.syncStatus = {
+            isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+            isSyncing: false,
+            pendingCount: finalQueue.length,
+            lastSyncedAt: this.snapshot.lastSyncedAt,
+            lastSyncError: null,
+          };
+          this.emit();
+          return;
+        }
+
         // Loop until all pending queued items created prior/during sync are pushed
         for (let pass = 0; pass < 4; pass++) {
           const queue = await getSyncQueue(targetShopId);

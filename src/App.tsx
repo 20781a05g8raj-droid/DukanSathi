@@ -14,6 +14,13 @@ import {
   type ShopDTO,
   type UserDTO,
 } from './lib/api';
+import {
+  isBootstrapAdminUser,
+  resolveCloudSession,
+  updateCloudShopDetails,
+} from './lib/cloudBackend';
+import { DEMO_SHOP_ID } from './lib/demoSeed';
+import { signOutFirebase, subscribeFirebaseAuth } from './lib/firebase';
 import { getTranslations } from './lib/i18n';
 import { computeLocalDashboard } from './lib/localReports';
 import { clearCachedAuthSession, getCachedAuthSession, saveCachedAuthSession } from './lib/offlineDb';
@@ -39,6 +46,8 @@ export default function App() {
   const [booting, setBooting] = useState(true);
   const [user, setUser] = useState<UserDTO | null>(null);
   const [shop, setShop] = useState<ShopDTO | null>(null);
+  const [cloudContext, setCloudContext] = useState<{ shopDocId: string; ownerUid: string } | null>(null);
+  const [isCloudSession, setIsCloudSession] = useState(false);
   const [adminClaimed, setAdminClaimed] = useState(true);
   const [supportPhone, setSupportPhone] = useState('+977-9800000000');
   const [blockedReason, setBlockedReason] = useState<string | undefined>(undefined);
@@ -70,10 +79,13 @@ export default function App() {
   }, [shop]);
 
   const hydrateShopWorkspace = useCallback(
-    async (shopId: number) => {
+    async (
+      shopId: number,
+      options?: { cloudContext?: { shopDocId: string; ownerUid: string } | null; demoMode?: boolean }
+    ) => {
       setDataLoading(true);
       try {
-        await syncEngine.initShop(shopId);
+        await syncEngine.initShop(shopId, options);
       } catch (err) {
         if (navigator.onLine) {
           notify(err instanceof Error ? err.message : 'Failed to load shop data.', 'error');
@@ -88,6 +100,18 @@ export default function App() {
   const checkSession = useCallback(async () => {
     setBooting(true);
     const cachedAuth = await getCachedAuthSession();
+
+    // Instant local Demo Shop restore (works 100% standalone on Vercel / offline)
+    if (cachedAuth?.user && cachedAuth.shop && cachedAuth.shop.id === DEMO_SHOP_ID) {
+      setUser(cachedAuth.user);
+      setShop(cachedAuth.shop);
+      setCloudContext(null);
+      setIsCloudSession(false);
+      if (cachedAuth.shop.language) setLang(cachedAuth.shop.language);
+      await hydrateShopWorkspace(cachedAuth.shop.id, { demoMode: true });
+      setBooting(false);
+      return;
+    }
 
     // Instant offline boot if shopkeeper already signed in earlier
     if (
@@ -105,43 +129,96 @@ export default function App() {
       return;
     }
 
-    try {
-      const s = await api.getSession();
-      setAdminClaimed(s.adminClaimed);
-      setSupportPhone(s.supportPhone);
-      setBlockedReason(s.blockedReason);
-      if (s.authenticated && s.user) {
-        setUser(s.user);
-        setShop(s.shop);
-        if (s.shop?.language) setLang(s.shop.language);
-        await saveCachedAuthSession({
-          user: s.user,
-          shop: s.shop,
-          savedAt: new Date().toISOString(),
-        });
-        if (s.user.role !== 'admin' && s.shop) {
-          await hydrateShopWorkspace(s.shop.id);
+    // Wait once for Firebase Auth to restore signed-in Google user (primary path for Vercel)
+    let authSettled = false;
+    const unsubscribe = subscribeFirebaseAuth(async (fbUser) => {
+      if (authSettled) return;
+      authSettled = true;
+      unsubscribe();
+
+      if (fbUser && fbUser.emailVerified) {
+        try {
+          const preferMode =
+            cachedAuth?.user?.role === 'admin' || isBootstrapAdminUser(fbUser) ? 'admin' : 'shop';
+          const resolved = await resolveCloudSession(fbUser, { preferMode });
+          if (resolved.blockedReason) {
+            setBlockedReason(resolved.blockedReason);
+            setUser(null);
+            setShop(null);
+            setCloudContext(null);
+            setIsCloudSession(false);
+            setBooting(false);
+            return;
+          }
+          const nextCtx =
+            resolved.shopDocId ? { shopDocId: resolved.shopDocId, ownerUid: resolved.ownerUid } : null;
+          setUser(resolved.user);
+          setShop(resolved.shop);
+          setCloudContext(nextCtx);
+          setIsCloudSession(true);
+          setBlockedReason(undefined);
+          if (resolved.shop?.language) setLang(resolved.shop.language);
+          await saveCachedAuthSession({
+            user: resolved.user,
+            shop: resolved.shop,
+            savedAt: new Date().toISOString(),
+          });
+          if (resolved.user.role !== 'admin' && resolved.shop && nextCtx) {
+            await hydrateShopWorkspace(resolved.shop.id, { cloudContext: nextCtx });
+          }
+          setBooting(false);
+          return;
+        } catch (err) {
+          console.warn('Cloud session restore failed:', err);
+          // Fall through to legacy server check below if available
         }
-      } else {
-        await clearCachedAuthSession();
-        syncEngine.clearShop();
-        setUser(null);
-        setShop(null);
       }
-    } catch {
-      // Network failure or offline SW 503 -> fall back to cached local shop session cleanly
-      if (cachedAuth?.user && cachedAuth.user.role !== 'admin' && cachedAuth.shop) {
-        setUser(cachedAuth.user);
-        setShop(cachedAuth.shop);
-        if (cachedAuth.shop.language) setLang(cachedAuth.shop.language);
-        await hydrateShopWorkspace(cachedAuth.shop.id);
-      } else {
-        setUser(null);
-        setShop(null);
+
+      // Optional legacy local Express backend check (gracefully ignored if 404 on static Vercel host)
+      try {
+        const s = await api.getSession();
+        setAdminClaimed(s.adminClaimed);
+        setSupportPhone(s.supportPhone);
+        setBlockedReason(s.blockedReason);
+        if (s.authenticated && s.user) {
+          setUser(s.user);
+          setShop(s.shop);
+          setCloudContext(null);
+          setIsCloudSession(false);
+          if (s.shop?.language) setLang(s.shop.language);
+          await saveCachedAuthSession({
+            user: s.user,
+            shop: s.shop,
+            savedAt: new Date().toISOString(),
+          });
+          if (s.user.role !== 'admin' && s.shop) {
+            await hydrateShopWorkspace(s.shop.id);
+          }
+        } else {
+          await clearCachedAuthSession();
+          syncEngine.clearShop();
+          setUser(null);
+          setShop(null);
+          setCloudContext(null);
+          setIsCloudSession(false);
+        }
+      } catch {
+        // Static hosting (Vercel 404) or offline: show LoginScreen cleanly with zero errors
+        if (cachedAuth?.user && cachedAuth.user.role !== 'admin' && cachedAuth.shop && !navigator.onLine) {
+          setUser(cachedAuth.user);
+          setShop(cachedAuth.shop);
+          if (cachedAuth.shop.language) setLang(cachedAuth.shop.language);
+          await hydrateShopWorkspace(cachedAuth.shop.id);
+        } else {
+          setUser(null);
+          setShop(null);
+          setCloudContext(null);
+          setIsCloudSession(false);
+        }
+      } finally {
+        setBooting(false);
       }
-    } finally {
-      setBooting(false);
-    }
+    });
   }, [hydrateShopWorkspace]);
 
   useEffect(() => {
@@ -169,24 +246,29 @@ export default function App() {
       if (user) {
         void saveCachedAuthSession({ user, shop: updatedShop, savedAt: new Date().toISOString() });
       }
-      try {
-        await api.setLanguage(nextLang);
-      } catch {
-        // local toggle already active
+      if (cloudContext) {
+        void updateCloudShopDetails(cloudContext.shopDocId, { language: nextLang }).catch(() => {});
+      } else if (shop.id !== DEMO_SHOP_ID) {
+        try {
+          await api.setLanguage(nextLang);
+        } catch {
+          // local toggle already active
+        }
       }
     }
   };
 
   const handleLogout = async () => {
-    try {
-      await api.logout();
-    } catch {
-      // clear client state regardless
+    await signOutFirebase().catch(() => {});
+    if (!isCloudSession && shop?.id !== DEMO_SHOP_ID) {
+      await api.logout().catch(() => {});
     }
     await clearCachedAuthSession();
     syncEngine.clearShop();
     setUser(null);
     setShop(null);
+    setCloudContext(null);
+    setIsCloudSession(false);
     setTab('home');
     setBlockedReason(undefined);
     const s = await api.getSession().catch(() => null);
@@ -214,9 +296,12 @@ export default function App() {
           adminClaimed={adminClaimed}
           supportPhone={supportPhone}
           initialBlockedReason={blockedReason}
-          onSuccess={(loggedUser, loggedShop) => {
+          onSuccess={(loggedUser, loggedShop, options) => {
+            const nextCtx = options?.cloudContext ?? null;
             setUser(loggedUser);
             setShop(loggedShop);
+            setCloudContext(nextCtx);
+            setIsCloudSession(Boolean(options?.isCloud));
             setBlockedReason(undefined);
             if (loggedShop?.language) setLang(loggedShop.language);
             void saveCachedAuthSession({
@@ -226,7 +311,10 @@ export default function App() {
             });
             if (loggedUser.role !== 'admin' && loggedShop) {
               setTab('home');
-              void hydrateShopWorkspace(loggedShop.id);
+              void hydrateShopWorkspace(loggedShop.id, {
+                cloudContext: nextCtx,
+                demoMode: Boolean(options?.isDemo) || loggedShop.id === DEMO_SHOP_ID,
+              });
             }
           }}
         />
@@ -241,6 +329,8 @@ export default function App() {
         <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
         <AdminScreen
           lang={lang}
+          isCloudMode={isCloudSession}
+          adminUid={cloudContext?.ownerUid ?? null}
           onToggleLang={(l) => setLang(l)}
           onLogout={() => void handleLogout()}
           onNotify={notify}

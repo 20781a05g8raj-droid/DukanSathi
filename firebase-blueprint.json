@@ -55,6 +55,8 @@
         "language": { "type": "string", "enum": ["ne", "en"] },
         "ownerName": { "type": "string", "maxLength": 120 },
         "ownerMobile": { "type": "string", "maxLength": 32 },
+        "ownerEmail": { "type": "string", "maxLength": 160 },
+        "claimed": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
