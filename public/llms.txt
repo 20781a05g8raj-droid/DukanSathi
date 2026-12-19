@@ -1,0 +1,28 @@
+# DukaanSathi (दुकानसाथी)
+
+> Mobile-first bilingual (Nepali & English) shop billing, udhaar khata, stock management, and invoice PDF app built for small shopkeepers in Nepal.
+
+Live app: https://dukan-sathi-lyart.vercel.app/
+
+## What DukaanSathi Does
+
+- **One-Tap Billing (POS):** Fast mobile-friendly checkout with instant totals, cash change suggestions, partial payments, and automatic stock deduction.
+- **Udhaar Khata (Credit Ledger):** Track customer credit balances, record Jama repayments with FIFO auto-allocation across unpaid bills, and spot overdue balances.
+- **Stock & Purchase Tracking:** Manage product catalog, compressed product photos, low-stock alerts, and purchase ("Maal Aaya") entries.
+- **Invoice PDFs & WhatsApp Sharing:** Generate clean printable bills and share receipts directly via WhatsApp.
+- **Payment Tracking:** Supports Cash, eSewa, Khalti, and Udhaar split reporting in NPR (Rs.) using Asia/Kathmandu timezone.
+- **Offline-First PWA with Cloud Sync:** Works on slow or offline 4G networks, saves locally, and syncs automatically to Firebase cloud storage when back online.
+
+## Who It Is For
+
+Small retail shops, kirana stores, Ayurvedic/herbal shops, and general stores across Nepal looking for a simple, thumb-friendly digital alternative to paper registers.
+
+## Languages
+
+- Nepali (नेपाली)
+- English
+
+## Key URLs
+
+- [DukaanSathi App](https://dukan-sathi-lyart.vercel.app/): Sign in, register a new shop, or install the PWA.
+- [Sitemap](https://dukan-sathi-lyart.vercel.app/sitemap.xml): XML sitemap for search engines.

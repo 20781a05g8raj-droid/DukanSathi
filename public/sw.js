@@ -64,7 +64,6 @@ function isStaticAsset(url) {
     p.startsWith('/assets/') ||
     p.startsWith('/seed-products/') ||
     p === '/manifest.json' ||
-    p === '/manifest.webmanifest' ||
     p === '/icon.svg' ||
     /\.(?:png|jpg|jpeg|webp|svg|ico|woff|woff2|ttf|css|js)$/i.test(p)
   );

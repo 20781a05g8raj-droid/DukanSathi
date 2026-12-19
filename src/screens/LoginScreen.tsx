@@ -4,7 +4,6 @@ import type { Language } from '../lib/businessRules';
 import type { ShopDTO, UserDTO } from '../lib/api';
 import { resolveCloudSession } from '../lib/cloudBackend';
 import {
-  BOOTSTRAP_ADMIN_EMAIL,
   formatFirebaseAuthError,
   registerWithMobilePassword,
   signInWithGooglePopup,
@@ -144,7 +143,7 @@ export const LoginScreen: React.FC<{
       </div>
 
       {/* Main Card */}
-      <div className="max-w-md w-full mx-auto my-6">
+      <main className="max-w-md w-full mx-auto my-6">
         <div className="bg-white rounded-3xl border border-black/10 shadow-sm p-6 sm:p-7">
           {/* Segmented Mode Switch */}
           <div className="grid grid-cols-2 gap-1 p-1 bg-[#F1F1EC] rounded-xl mb-5">
@@ -185,14 +184,9 @@ export const LoginScreen: React.FC<{
             </button>
           </div>
 
-          <h1 className="text-xl font-bold text-[#111814]">
+          <h2 className="text-xl font-bold text-[#111814]">
             {tab === 'admin' ? t.adminLoginTitle : t.loginTitle}
-          </h1>
-          {tab === 'admin' && (
-            <p className="text-xs text-[#4B554E] mt-1 font-mono tabular-nums">
-              ID: {SUPER_ADMIN_MOBILE_ID} · {BOOTSTRAP_ADMIN_EMAIL}
-            </p>
-          )}
+          </h2>
 
           {error && (
             <div
@@ -354,18 +348,86 @@ export const LoginScreen: React.FC<{
         <div className="mt-4">
           <PWAInstallButton label={t.installApp} />
         </div>
-      </div>
+      </main>
+
+      {/* Public Product Overview (SEO-friendly, bilingual, below the fold) */}
+      <section
+        aria-labelledby="ds-overview-heading"
+        className="max-w-3xl w-full mx-auto mt-10 mb-8 bg-white rounded-3xl border border-black/10 p-6 sm:p-8 space-y-6"
+      >
+        <div className="space-y-2">
+          <h1
+            id="ds-overview-heading"
+            className="text-xl sm:text-2xl font-extrabold text-[#111814] tracking-tight"
+          >
+            {lang === 'ne'
+              ? 'नेपालका साना पसलहरूका लागि सरल बिलिङ, उधारो खाता र स्टक एप — दुकानसाथी'
+              : 'Shop Billing, Udhaar Khata & Stock App for Nepal — DukaanSathi'}
+          </h1>
+          <p className="text-sm text-[#4B554E] leading-relaxed">
+            {lang === 'ne'
+              ? 'दुकानसाथी (DukaanSathi) किराना, आयुर्वेदिक र खुद्रा पसलहरूका लागि बनाइएको मोबाइल-मैत्री डिजिटल पसल सहायक हो। एकै ट्यापमा बिल बनाउनुहोस्, उधारो खाता मिलाउनुहोस्, स्टक अलर्ट पाउनुहोस् र PDF रसिद WhatsApp मा पठाउनुहोस्।'
+              : 'DukaanSathi is a mobile-first, bilingual (Nepali and English) shop management web app built for kirana stores, Ayurvedic shops, and small retailers in Nepal. Create fast bills, organize customer credit, track inventory, and share invoice PDFs directly from your phone.'}
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+          <div className="rounded-2xl bg-[#F7F7F4] border border-black/5 p-4">
+            <h2 className="font-bold text-[#14532D] mb-1">
+              {lang === 'ne' ? 'एक-ट्याप बिलिङ र POS' : 'One-Tap Billing & POS'}
+            </h2>
+            <p className="text-[#4B554E] leading-relaxed">
+              {lang === 'ne'
+                ? 'नगद, eSewa, Khalti र उधारोको छुट्टाछुट्टै हिसाब, फिर्ता रकम सुझाव र आंशिक भुक्तानी सहित छिटो बिल बनाउनुहोस्।'
+                : 'Fast mobile checkout with instant totals, cash change suggestions, partial payments, and automatic stock deduction across Cash, eSewa, Khalti, and Udhaar.'}
+            </p>
+          </div>
+          <div className="rounded-2xl bg-[#F7F7F4] border border-black/5 p-4">
+            <h2 className="font-bold text-[#14532D] mb-1">
+              {lang === 'ne' ? 'उधारो खाता (FIFO जमा सिङ्क)' : 'Digital Udhaar Khata'}
+            </h2>
+            <p className="text-[#4B554E] leading-relaxed">
+              {lang === 'ne'
+                ? 'ग्राहकको बाँकी रकम, जमा भुक्तानी (पुराना बिलमा स्वतः समायोजन) र म्याद नाघेको उधारो तुरुन्तै हेर्नुहोस्।'
+                : 'Track every customer balance in one searchable ledger. Record Jama repayments with automatic FIFO allocation across unpaid bills and spot overdue accounts easily.'}
+            </p>
+          </div>
+          <div className="rounded-2xl bg-[#F7F7F4] border border-black/5 p-4">
+            <h2 className="font-bold text-[#14532D] mb-1">
+              {lang === 'ne' ? 'स्टक र कम स्टक अलर्ट' : 'Stock & Low-Stock Alerts'}
+            </h2>
+            <p className="text-[#4B554E] leading-relaxed">
+              {lang === 'ne'
+                ? 'माल आएको प्रविष्टि गर्नुहोस्, सामानको फोटो राख्नुहोस् र स्टक सकिनु अघि नै अलर्ट पाउनुहोस्।'
+                : 'Manage product quantities, purchase entries ("Maal Aaya"), and minimum thresholds so fast-moving goods never run out unexpectedly.'}
+            </p>
+          </div>
+          <div className="rounded-2xl bg-[#F7F7F4] border border-black/5 p-4">
+            <h2 className="font-bold text-[#14532D] mb-1">
+              {lang === 'ne' ? 'अफलाइन PWA र क्लाउड सिङ्क' : 'Offline-First PWA & Cloud Sync'}
+            </h2>
+            <p className="text-[#4B554E] leading-relaxed">
+              {lang === 'ne'
+                ? 'इन्टरनेट नभएको बेला पनि काम गर्छ र नेट आउँदा Firebase क्लाउडमा सुरक्षित रूपमा सिङ्क हुन्छ।'
+                : 'Built for real 4G and intermittent connectivity in Nepal. Save bills locally offline and sync automatically to Firebase cloud storage when back online.'}
+            </p>
+          </div>
+        </div>
+      </section>
 
       {/* Footer Support */}
-      <div className="max-w-md w-full mx-auto text-center text-xs text-[#4B554E]">
-        {t.needHelp}{' '}
-        <a
-          href={`tel:${supportPhone}`}
-          className="font-semibold text-[#111814] tabular-nums hover:underline"
-        >
-          {supportPhone}
-        </a>
-      </div>
+      <footer className="max-w-md w-full mx-auto text-center text-xs text-[#4B554E] pb-2">
+        <p>
+          {t.needHelp}{' '}
+          <a
+            href={`tel:${supportPhone}`}
+            className="font-semibold text-[#111814] tabular-nums hover:underline"
+          >
+            {supportPhone}
+          </a>
+        </p>
+        <p className="mt-1">© {new Date().getFullYear()} DukaanSathi · Nepal</p>
+      </footer>
     </div>
   );
 };

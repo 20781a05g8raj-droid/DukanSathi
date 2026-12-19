@@ -271,7 +271,7 @@ export const SettingsScreen: React.FC<{
         <div className="flex items-center gap-4">
           <div className="w-16 h-16 rounded-2xl bg-[#F1F1EC] border border-black/10 flex items-center justify-center overflow-hidden shrink-0">
             {logo ? (
-              <img src={logo} alt={shop.name} className="w-full h-full object-contain" />
+              <img src={logo} alt={shop.name} width={64} height={64} loading="lazy" decoding="async" className="w-full h-full object-contain" />
             ) : (
               <Store className="w-7 h-7 text-[#14532D]" />
             )}

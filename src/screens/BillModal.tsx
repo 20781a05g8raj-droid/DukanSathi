@@ -209,6 +209,10 @@ export const BillModal: React.FC<{
               <img
                 src={shop.logo}
                 alt={shop.name}
+                width={48}
+                height={48}
+                loading="lazy"
+                decoding="async"
                 className="w-12 h-12 object-contain mx-auto mb-1.5 rounded-lg"
               />
             )}

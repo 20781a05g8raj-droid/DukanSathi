@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+
+Sitemap: https://dukan-sathi-lyart.vercel.app/sitemap.xml

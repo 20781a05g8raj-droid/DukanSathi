@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   ClipboardList,
@@ -38,14 +38,15 @@ import {
   SyncStatusBar,
   ToastBanner,
 } from './components/ui';
-import { AdminScreen } from './screens/AdminScreen';
 import { DashboardScreen, type AppTab } from './screens/DashboardScreen';
-import { HisaabScreen } from './screens/HisaabScreen';
 import { LoginScreen } from './screens/LoginScreen';
-import { SellScreen } from './screens/SellScreen';
-import { SettingsScreen } from './screens/SettingsScreen';
-import { StockScreen } from './screens/StockScreen';
-import { UdhaarScreen } from './screens/UdhaarScreen';
+
+const AdminScreen = lazy(() => import('./screens/AdminScreen').then((m) => ({ default: m.AdminScreen })));
+const HisaabScreen = lazy(() => import('./screens/HisaabScreen').then((m) => ({ default: m.HisaabScreen })));
+const SellScreen = lazy(() => import('./screens/SellScreen').then((m) => ({ default: m.SellScreen })));
+const SettingsScreen = lazy(() => import('./screens/SettingsScreen').then((m) => ({ default: m.SettingsScreen })));
+const StockScreen = lazy(() => import('./screens/StockScreen').then((m) => ({ default: m.StockScreen })));
+const UdhaarScreen = lazy(() => import('./screens/UdhaarScreen').then((m) => ({ default: m.UdhaarScreen })));
 
 export default function App() {
   const [booting, setBooting] = useState(true);
@@ -78,6 +79,30 @@ export default function App() {
   useEffect(() => {
     registerServiceWorker();
   }, []);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
+
+  useEffect(() => {
+    if (!user) {
+      document.title = 'Shop Billing, Udhaar & Stock App for Nepal | DukaanSathi';
+      return;
+    }
+    if (user.role === 'admin') {
+      document.title = 'Super Admin | DukaanSathi';
+      return;
+    }
+    const labels: Record<AppTab, string> = {
+      home: 'Dashboard',
+      sell: 'Billing',
+      stock: 'Stock',
+      udhaar: 'Udhaar Khata',
+      hisaab: 'Hisaab Reports',
+      settings: 'Settings',
+    };
+    document.title = `${labels[tab]} | DukaanSathi`;
+  }, [user, tab]);
 
   useEffect(() => {
     syncEngine.setActiveShopMeta(shop);
@@ -354,14 +379,16 @@ export default function App() {
       <>
         <OfflineIndicator message={t.offlineBanner} pendingCount={syncStatus.pendingCount} />
         <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
-        <AdminScreen
-          lang={lang}
-          isCloudMode={isCloudSession}
-          adminUid={cloudContext?.ownerUid ?? null}
-          onToggleLang={(l) => setLang(l)}
-          onLogout={() => void handleLogout()}
-          onNotify={notify}
-        />
+        <Suspense fallback={<div className="min-h-screen bg-[#F7F7F4] p-4 sm:p-8 max-w-4xl mx-auto"><LoadingSkeleton rows={6} /></div>}>
+          <AdminScreen
+            lang={lang}
+            isCloudMode={isCloudSession}
+            adminUid={cloudContext?.ownerUid ?? null}
+            onToggleLang={(l) => setLang(l)}
+            onLogout={() => void handleLogout()}
+            onNotify={notify}
+          />
+        </Suspense>
       </>
     );
   }
@@ -385,7 +412,7 @@ export default function App() {
         <div className="p-5 border-b border-black/10 flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-[#14532D] text-white flex items-center justify-center shrink-0 overflow-hidden">
             {shop.logo ? (
-              <img src={shop.logo} alt={shop.name} className="w-full h-full object-cover" />
+              <img src={shop.logo} alt={shop.name} width={40} height={40} className="w-full h-full object-cover" />
             ) : (
               <Store className="w-5 h-5" />
             )}
@@ -465,7 +492,7 @@ export default function App() {
           >
             <div className="w-7 h-7 rounded-lg bg-[#14532D] text-white flex items-center justify-center shrink-0 overflow-hidden">
               {shop.logo ? (
-                <img src={shop.logo} alt={shop.name} className="w-full h-full object-cover" />
+                <img src={shop.logo} alt={shop.name} width={28} height={28} className="w-full h-full object-cover" />
               ) : (
                 <Store className="w-4 h-4" />
               )}
@@ -510,6 +537,7 @@ export default function App() {
 
         {/* Scrollable Content */}
         <main className="flex-1 w-full max-w-6xl mx-auto p-4 sm:p-6 pb-24 lg:pb-8">
+          <Suspense fallback={<LoadingSkeleton rows={5} />}>
           {tab === 'home' && (
             <DashboardScreen
               lang={lang}
@@ -579,6 +607,7 @@ export default function App() {
               onNotify={notify}
             />
           )}
+          </Suspense>
         </main>
       </div>
 
