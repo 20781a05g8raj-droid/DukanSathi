@@ -2,7 +2,7 @@
 
 > Mobile-first bilingual (Nepali & English) shop billing, udhaar khata, stock management, and invoice PDF app built for small shopkeepers in Nepal.
 
-Live app: https://dukan-sathi-lyart.vercel.app/
+Live app: https://dukansathii.pages.dev/
 
 ## What DukaanSathi Does
 
@@ -24,5 +24,5 @@ Small retail shops, kirana stores, Ayurvedic/herbal shops, and general stores ac
 
 ## Key URLs
 
-- [DukaanSathi App](https://dukan-sathi-lyart.vercel.app/): Sign in, register a new shop, or install the PWA.
-- [Sitemap](https://dukan-sathi-lyart.vercel.app/sitemap.xml): XML sitemap for search engines.
+- [DukaanSathi App](https://dukansathii.pages.dev/): Sign in, register a new shop, or install the PWA.
+- [Sitemap](https://dukansathii.pages.dev/sitemap.xml): XML sitemap for search engines.

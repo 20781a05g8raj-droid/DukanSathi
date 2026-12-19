@@ -41,6 +41,7 @@ export default defineConfig(() => {
                     rel === '/sw.js' ||
                     rel === '/_headers' ||
                     rel === '/_redirects' ||
+                    rel === '/404.html' ||
                     rel === '/robots.txt' ||
                     rel === '/sitemap.xml' ||
                     rel === '/llms.txt' ||
