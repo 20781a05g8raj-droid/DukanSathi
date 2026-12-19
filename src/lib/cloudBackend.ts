@@ -59,7 +59,12 @@ import {
   computeLocalMonthlyReport,
   computeLocalUdhaarSummary,
 } from './localReports';
-import { computeLineAmountPaisa, computeLineProfitPaisa, rupeesToPaisa } from './money';
+import {
+  allocateJamaToBills,
+  computeLineAmountPaisa,
+  computeLineProfitPaisa,
+  rupeesToPaisa,
+} from './money';
 import type { ShopOfflineSnapshot } from './offlineDb';
 import { getNptDateOffsetString, getNptDateString, getNptMonthString } from './timezone';
 
@@ -948,7 +953,21 @@ export async function pushCloudSyncOperations(params: {
           });
         }
 
-        // Apply repayment directly onto the linked bill if specified
+        // Load customer's unpaid bills for FIFO settlement (plus explicit target bill as backup)
+        const billDocsByRefPath = new Map<string, (typeof custSnap.docs)[number]>();
+        if (isValidNepaliMobile(customerMobile)) {
+          const custBillsSnap = await getDocs(
+            query(
+              collection(db, 'shops', shopDocId, 'bills'),
+              where('ownerUid', '==', ownerUid),
+              where('customerMobile', '==', customerMobile),
+              limit(100)
+            )
+          );
+          for (const d of custBillsSnap.docs) {
+            billDocsByRefPath.set(d.ref.path, d);
+          }
+        }
         if (linkedBillId || linkedBillNo) {
           const billQuery = linkedBillId
             ? query(
@@ -964,42 +983,52 @@ export async function pushCloudSyncOperations(params: {
                 limit(1)
               );
           const billSnap = await getDocs(billQuery);
-          if (!billSnap.empty) {
-            const bDoc = billSnap.docs[0];
-            const bd = bDoc.data();
-            if (!bd.isCancelled) {
-              const bTotal = Math.max(0, Math.round(Number(bd.totalPaisa ?? 0)));
-              const curPaid =
-                typeof bd.paidPaisa === 'number'
-                  ? Math.max(0, Math.round(bd.paidPaisa))
-                  : bd.paymentType === 'Udhaar'
-                    ? 0
-                    : bTotal;
-              const nextPaid = Math.min(bTotal, curPaid + amountPaisa);
-              const nextDue = Math.max(0, bTotal - nextPaid);
-              batch.update(bDoc.ref, {
-                paidPaisa: nextPaid,
-                duePaisa: nextDue,
-                paidPaymentType:
-                  bd.paidPaymentType === 'eSewa' || bd.paidPaymentType === 'Khalti' || bd.paidPaymentType === 'Cash'
-                    ? bd.paidPaymentType
-                    : paymentType,
-                updatedAt: serverTimestamp(),
-              });
-            }
+          for (const d of billSnap.docs) {
+            billDocsByRefPath.set(d.ref.path, d);
           }
         }
+
+        const candidateBills = Array.from(billDocsByRefPath.values()).map((bDoc, idx) => {
+          const bd = bDoc.data();
+          const mapped = mapBillDoc(bd, idx + 1, params.localShopId);
+          return { ...mapped, ref: bDoc.ref, rawPaidPaymentType: bd.paidPaymentType };
+        });
+
+        const { allocations } = allocateJamaToBills({
+          bills: candidateBills,
+          amountPaisa,
+          targetBillId: linkedBillId,
+          targetBillNo: linkedBillNo,
+        });
+
+        for (const alloc of allocations) {
+          const existingPaidType = alloc.bill.rawPaidPaymentType;
+          batch.update(alloc.bill.ref, {
+            paidPaisa: alloc.nextPaidPaisa,
+            duePaisa: alloc.nextDuePaisa,
+            paidPaymentType:
+              existingPaidType === 'eSewa' || existingPaidType === 'Khalti' || existingPaidType === 'Cash'
+                ? existingPaidType
+                : paymentType,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        const primaryBill = allocations[0]?.bill ?? null;
+        const entryBillId =
+          primaryBill && primaryBill.id > 0 ? Math.trunc(primaryBill.id) : linkedBillId;
+        const entryBillNo = primaryBill?.billNo ? clip(primaryBill.billNo, 48) : linkedBillNo;
 
         batch.set(doc(db, 'shops', shopDocId, 'udhaarEntries', safeId('entry', op.clientUuid)), {
           ownerUid,
           localId: makeNumericId(),
           customerId: Math.trunc(custLocalId),
-          ...(linkedBillId ? { billId: linkedBillId } : {}),
-          ...(linkedBillNo ? { billNo: linkedBillNo } : {}),
+          ...(entryBillId ? { billId: entryBillId } : {}),
+          ...(entryBillNo ? { billNo: entryBillNo } : {}),
           type: 'jama',
           amountPaisa,
           paymentType,
-          note: note || 'Jama repayment',
+          note: note || (entryBillNo ? `Payment for Bill #${entryBillNo}` : 'Jama repayment'),
           nptDate: op.nptDate,
           createdAt: serverTimestamp(),
         });

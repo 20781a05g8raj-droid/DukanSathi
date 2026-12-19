@@ -16,6 +16,7 @@ import {
   type ProductSnapshot,
 } from '../src/lib/businessRules';
 import {
+  allocateJamaToBills,
   computeCashChangePaisa,
   computeLineAmountPaisa,
   computeLineProfitPaisa,
@@ -349,6 +350,71 @@ test('smart product avatar detects categories, initials, and deterministic palet
   const s2 = getProductAvatarStyle('Mystery Box', '');
   assert.equal(s1.bgClass, s2.bgClass);
   assert.equal(s1.initials, 'MB');
+});
+
+test('allocateJamaToBills distributes Udhaar Jama FIFO and supports targeted bill priority', () => {
+  const bills = [
+    {
+      id: 1,
+      billNo: '20261218-001',
+      totalPaisa: 60000,
+      paymentType: 'Udhaar' as const,
+      paidPaisa: 20000,
+      duePaisa: 40000,
+      isCancelled: false,
+      createdAt: '2026-12-18T05:00:00Z',
+    },
+    {
+      id: 2,
+      billNo: '20261219-001',
+      totalPaisa: 50000,
+      paymentType: 'Udhaar' as const,
+      paidPaisa: 0,
+      duePaisa: 50000,
+      isCancelled: false,
+      createdAt: '2026-12-19T05:00:00Z',
+    },
+    {
+      id: 3,
+      billNo: '20261219-002',
+      totalPaisa: 30000,
+      paymentType: 'Udhaar' as const,
+      paidPaisa: 0,
+      duePaisa: 30000,
+      isCancelled: true,
+      createdAt: '2026-12-19T06:00:00Z',
+    },
+  ];
+
+  // Auto FIFO: customer pays Rs. 700 -> settles Rs. 400 due on oldest bill #1, Rs. 300 on bill #2
+  const fifo = allocateJamaToBills({ bills, amountPaisa: 70000 });
+  assert.equal(fifo.allocations.length, 2);
+  assert.equal(fifo.allocations[0].bill.billNo, '20261218-001');
+  assert.equal(fifo.allocations[0].nextPaidPaisa, 60000);
+  assert.equal(fifo.allocations[0].nextDuePaisa, 0);
+  assert.equal(fifo.allocations[1].bill.billNo, '20261219-001');
+  assert.equal(fifo.allocations[1].nextPaidPaisa, 30000);
+  assert.equal(fifo.allocations[1].nextDuePaisa, 20000);
+  assert.equal(fifo.unallocatedPaisa, 0);
+
+  // Target specific bill #2 first, spillover to bill #1
+  const targeted = allocateJamaToBills({
+    bills,
+    amountPaisa: 65000,
+    targetBillNo: '20261219-001',
+  });
+  assert.equal(targeted.allocations.length, 2);
+  assert.equal(targeted.allocations[0].bill.billNo, '20261219-001');
+  assert.equal(targeted.allocations[0].nextDuePaisa, 0);
+  assert.equal(targeted.allocations[1].bill.billNo, '20261218-001');
+  assert.equal(targeted.allocations[1].appliedPaisa, 15000);
+  assert.equal(targeted.allocations[1].nextDuePaisa, 25000);
+  assert.equal(targeted.unallocatedPaisa, 0);
+
+  // Overpayment leaves unallocated remainder without exceeding bill totals
+  const overpay = allocateJamaToBills({ bills, amountPaisa: 120000 });
+  assert.equal(overpay.unallocatedPaisa, 30000);
+  assert.ok(overpay.allocations.every((a) => a.nextDuePaisa === 0));
 });
 
 

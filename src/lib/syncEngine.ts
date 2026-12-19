@@ -16,7 +16,12 @@ import {
   type PaymentType,
   type ProductUnit,
 } from './businessRules';
-import { computeLineAmountPaisa, computeLineProfitPaisa, rupeesToPaisa } from './money';
+import {
+  allocateJamaToBills,
+  computeLineAmountPaisa,
+  computeLineProfitPaisa,
+  rupeesToPaisa,
+} from './money';
 import {
   enqueueSyncItem,
   getSyncQueue,
@@ -866,16 +871,65 @@ class OfflineSyncManager {
     const linkedBillId =
       typeof payload.billId === 'number' && payload.billId !== 0 ? payload.billId : null;
     const linkedBillNo = payload.billNo ? payload.billNo.trim() : null;
-    const entryNote =
-      payload.note.trim() ||
-      (linkedBillNo ? `Payment for Bill #${linkedBillNo}` : 'Jama repayment');
+
+    // Collect all non-cancelled unpaid bills belonging to this customer (plus explicit target bill if matched)
+    const normalizedCustMobile = customer.mobile ? normalizeNepaliMobile(customer.mobile) : '';
+    const candidateBills = this.snapshot.bills.filter((b) => {
+      if (b.isCancelled) return false;
+      const isTarget =
+        (linkedBillId !== null && b.id === linkedBillId) ||
+        (linkedBillNo !== null && b.billNo === linkedBillNo);
+      const matchesCustomer =
+        (b.customerId !== null && b.customerId === customerId) ||
+        (Boolean(normalizedCustMobile) &&
+          normalizeNepaliMobile(b.customerMobile || '') === normalizedCustMobile);
+      return isTarget || matchesCustomer;
+    });
+
+    const { allocations } = allocateJamaToBills({
+      bills: candidateBills,
+      amountPaisa,
+      targetBillId: linkedBillId,
+      targetBillNo: linkedBillNo,
+    });
+
+    const updatedBillsMap = new Map<number, BillDTO>();
+    const paidViaMethod: Exclude<PaymentType, 'Udhaar'> =
+      payload.paymentType === 'eSewa' || payload.paymentType === 'Khalti'
+        ? payload.paymentType
+        : 'Cash';
+    for (const alloc of allocations) {
+      const b = alloc.bill;
+      updatedBillsMap.set(b.id, {
+        ...b,
+        paidPaisa: alloc.nextPaidPaisa,
+        duePaisa: alloc.nextDuePaisa,
+        paidPaymentType: b.paidPaymentType ?? paidViaMethod,
+      });
+    }
+
+    const updatedBills = Array.from(updatedBillsMap.values());
+    const primaryAlloc = allocations[0]?.bill ?? null;
+    const resolvedBillId = linkedBillId ?? primaryAlloc?.id ?? null;
+    const resolvedBillNo = linkedBillNo ?? primaryAlloc?.billNo ?? null;
+
+    const autoBillSummary =
+      allocations.length === 1
+        ? `Payment for Bill #${allocations[0].bill.billNo}`
+        : allocations.length > 1
+          ? `Payment for ${allocations.length} bills (${allocations.map((a) => `#${a.bill.billNo}`).join(', ')})`
+          : resolvedBillNo
+            ? `Payment for Bill #${resolvedBillNo}`
+            : 'Jama repayment';
+
+    const entryNote = payload.note.trim() || autoBillSummary;
 
     const entry: LocalUdhaarEntryRecord = {
       id: nextTempNegativeId(),
       shopId,
       customerId,
-      billId: linkedBillId,
-      billNo: linkedBillNo,
+      billId: resolvedBillId,
+      billNo: resolvedBillNo,
       type: 'jama',
       amountPaisa,
       paymentType: payload.paymentType,
@@ -885,33 +939,10 @@ class OfflineSyncManager {
       clientUuid,
     };
 
-    // Update the linked bill's paid/due totals locally so UI updates instantly
-    let updatedBill: BillDTO | null = null;
-    const nextBills = this.snapshot.bills.map((b) => {
-      const matchesBill =
-        (linkedBillId !== null && b.id === linkedBillId) ||
-        (linkedBillNo !== null && b.billNo === linkedBillNo);
-      if (!matchesBill || b.isCancelled) return b;
-      const currentPaid =
-        typeof b.paidPaisa === 'number'
-          ? b.paidPaisa
-          : b.paymentType === 'Udhaar'
-            ? 0
-            : b.totalPaisa;
-      const nextPaid = Math.min(b.totalPaisa, currentPaid + amountPaisa);
-      const nextDue = Math.max(0, b.totalPaisa - nextPaid);
-      updatedBill = {
-        ...b,
-        paidPaisa: nextPaid,
-        duePaisa: nextDue,
-        paidPaymentType:
-          b.paidPaymentType ??
-          (payload.paymentType === 'eSewa' || payload.paymentType === 'Khalti'
-            ? payload.paymentType
-            : 'Cash'),
-      };
-      return updatedBill;
-    });
+    const nextBills =
+      updatedBillsMap.size > 0
+        ? this.snapshot.bills.map((b) => updatedBillsMap.get(b.id) ?? b)
+        : this.snapshot.bills;
 
     this.snapshot = {
       ...this.snapshot,
@@ -921,7 +952,7 @@ class OfflineSyncManager {
 
     await Promise.all([
       upsertLocalUdhaarEntry(shopId, entry),
-      updatedBill ? upsertLocalBill(shopId, updatedBill) : Promise.resolve(),
+      ...updatedBills.map((ub) => upsertLocalBill(shopId, ub)),
       enqueueSyncItem({
         clientUuid,
         shopId,

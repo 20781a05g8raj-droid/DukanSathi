@@ -115,7 +115,7 @@ export const UdhaarScreen: React.FC<{
     setSavingJama(true);
     try {
       const selectedBill = unpaidCustomerBills.find((x) => x.bill.billNo === jamaBillKey)?.bill;
-      await syncEngine.recordJamaOfflineFirst(detail.customer.id, {
+      const entry = await syncEngine.recordJamaOfflineFirst(detail.customer.id, {
         amount: Number(jamaAmount),
         paymentType: jamaPayment,
         note: jamaNote.trim(),
@@ -127,7 +127,9 @@ export const UdhaarScreen: React.FC<{
       onNotify(
         selectedBill
           ? `Payment added to Bill #${selectedBill.billNo}.`
-          : 'Jama repayment recorded.'
+          : entry.billNo
+            ? `Jama saved — Bill #${entry.billNo} updated.`
+            : 'Jama repayment recorded.'
       );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not save Jama.', 'error');

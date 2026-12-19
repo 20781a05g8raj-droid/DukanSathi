@@ -198,3 +198,73 @@ export function resolveBillPaymentState(bill: {
   };
 }
 
+export interface BillAllocationCandidate {
+  id: number;
+  billNo: string;
+  totalPaisa: number;
+  paymentType: 'Cash' | 'eSewa' | 'Khalti' | 'Udhaar';
+  paidPaisa?: number;
+  duePaisa?: number;
+  paidPaymentType?: 'Cash' | 'eSewa' | 'Khalti';
+  isCancelled: boolean;
+  createdAt: string;
+}
+
+export interface BillJamaAllocation<T extends BillAllocationCandidate> {
+  bill: T;
+  appliedPaisa: number;
+  nextPaidPaisa: number;
+  nextDuePaisa: number;
+}
+
+/**
+ * Distributes a Jama repayment across a customer's non-cancelled unpaid bills.
+ * If targetBillId / targetBillNo is supplied and matches an unpaid bill, that bill
+ * is settled first; any remaining amount spills over to other unpaid bills oldest-first (FIFO).
+ */
+export function allocateJamaToBills<T extends BillAllocationCandidate>(params: {
+  bills: T[];
+  amountPaisa: number;
+  targetBillId?: number | null;
+  targetBillNo?: string | null;
+}): { allocations: Array<BillJamaAllocation<T>>; unallocatedPaisa: number } {
+  const { bills, targetBillId, targetBillNo } = params;
+  let remaining = Math.max(0, Math.round(params.amountPaisa || 0));
+  if (remaining === 0) {
+    return { allocations: [], unallocatedPaisa: 0 };
+  }
+
+  const normalizedTargetNo = (targetBillNo || '').trim();
+  const unpaid = bills
+    .filter((b) => !b.isCancelled && resolveBillPaymentState(b).duePaisa > 0)
+    .sort((a, b) => {
+      const aTarget =
+        (targetBillId && a.id === targetBillId) ||
+        (normalizedTargetNo && a.billNo === normalizedTargetNo)
+          ? 1
+          : 0;
+      const bTarget =
+        (targetBillId && b.id === targetBillId) ||
+        (normalizedTargetNo && b.billNo === normalizedTargetNo)
+          ? 1
+          : 0;
+      if (aTarget !== bTarget) return bTarget - aTarget;
+      if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? -1 : 1;
+      return a.id - b.id;
+    });
+
+  const allocations: Array<BillJamaAllocation<T>> = [];
+  for (const bill of unpaid) {
+    if (remaining <= 0) break;
+    const ps = resolveBillPaymentState(bill);
+    const appliedPaisa = Math.min(ps.duePaisa, remaining);
+    if (appliedPaisa <= 0) continue;
+    const nextPaidPaisa = Math.min(bill.totalPaisa, ps.paidPaisa + appliedPaisa);
+    const nextDuePaisa = Math.max(0, bill.totalPaisa - nextPaidPaisa);
+    allocations.push({ bill, appliedPaisa, nextPaidPaisa, nextDuePaisa });
+    remaining -= appliedPaisa;
+  }
+
+  return { allocations, unallocatedPaisa: remaining };
+}
+
