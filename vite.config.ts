@@ -37,7 +37,16 @@ export default defineConfig(() => {
                   walk(full);
                 } else {
                   const rel = '/' + path.relative(distDir, full).replace(/\\/g, '/');
-                  if (rel === '/sw.js' || rel.endsWith('.map') || rel.endsWith('.md')) continue;
+                  if (
+                    rel === '/sw.js' ||
+                    rel === '/_headers' ||
+                    rel === '/_redirects' ||
+                    rel === '/robots.txt' ||
+                    rel === '/sitemap.xml' ||
+                    rel === '/llms.txt' ||
+                    rel.endsWith('.map') ||
+                    rel.endsWith('.md')
+                  ) continue;
                   collected.push(rel);
                 }
               }
