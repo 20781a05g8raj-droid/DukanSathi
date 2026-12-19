@@ -20,7 +20,7 @@ import {
   updateCloudShopDetails,
 } from './lib/cloudBackend';
 import { DEMO_SHOP_ID } from './lib/demoSeed';
-import { signOutFirebase, subscribeFirebaseAuth } from './lib/firebase';
+import { isAuthorizedFirebaseUser, signOutFirebase, subscribeFirebaseAuth } from './lib/firebase';
 import { getTranslations } from './lib/i18n';
 import { computeLocalDashboard } from './lib/localReports';
 import { clearCachedAuthSession, getCachedAuthSession, saveCachedAuthSession } from './lib/offlineDb';
@@ -136,7 +136,7 @@ export default function App() {
       authSettled = true;
       unsubscribe();
 
-      if (fbUser && fbUser.emailVerified) {
+      if (isAuthorizedFirebaseUser(fbUser) && fbUser) {
         try {
           const preferMode =
             cachedAuth?.user?.role === 'admin' || isBootstrapAdminUser(fbUser) ? 'admin' : 'shop';

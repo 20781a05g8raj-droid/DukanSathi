@@ -51,6 +51,15 @@ function validateBlueprintPayloads() {
     rules.includes("incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'claimed', 'updatedAt'])"),
     'Missing one-time ownerEmail shop claiming guard'
   );
+  assert.ok(
+    rules.includes('function isMobileAuthUser()') &&
+      rules.includes("request.auth.token.email.matches('^[0-9]{10}@phone\\\\.dukaansathi\\\\.app$')"),
+    'Missing strict 10-digit mobile alias guard for password auth'
+  );
+  assert.ok(
+    rules.includes("request.auth.token.firebase.sign_in_provider == 'password'"),
+    'Missing password provider check on mobile auth alias'
+  );
 }
 
 test('Firestore rules satisfy Eight Pillars, blueprint coverage, and Dirty Dozen defenses', () => {

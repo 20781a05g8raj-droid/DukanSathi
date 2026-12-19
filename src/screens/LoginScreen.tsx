@@ -1,13 +1,15 @@
 import React, { useState } from 'react';
 import { Chrome, Eye, EyeOff, Lock, Phone, ShieldCheck, Store, User } from 'lucide-react';
 import type { Language } from '../lib/businessRules';
-import { api, ApiError, type ShopDTO, type UserDTO } from '../lib/api';
+import type { ShopDTO, UserDTO } from '../lib/api';
 import { resolveCloudSession } from '../lib/cloudBackend';
 import { buildDemoAuthSession } from '../lib/demoSeed';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   formatFirebaseAuthError,
+  registerWithMobilePassword,
   signInWithGooglePopup,
+  signInWithMobilePassword,
   signOutFirebase,
   SUPER_ADMIN_MOBILE_ID,
 } from '../lib/firebase';
@@ -27,12 +29,14 @@ export const LoginScreen: React.FC<{
   supportPhone: string;
   initialBlockedReason?: string;
   onSuccess: (user: UserDTO, shop: ShopDTO | null, options?: LoginSuccessOptions) => void;
-}> = ({ lang, onToggleLang, adminClaimed, supportPhone, initialBlockedReason, onSuccess }) => {
+}> = ({ lang, onToggleLang, supportPhone, initialBlockedReason, onSuccess }) => {
   const t = getTranslations(lang);
   const [tab, setTab] = useState<'shop' | 'admin'>('shop');
+  const [shopAuthMode, setShopAuthMode] = useState<'login' | 'register'>('login');
   const [mobile, setMobile] = useState('');
   const [password, setPassword] = useState('');
-  const [adminName, setAdminName] = useState('Raaz (Super Admin)');
+  const [ownerName, setOwnerName] = useState('');
+  const [shopName, setShopName] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(initialBlockedReason ?? null);
@@ -40,25 +44,36 @@ export const LoginScreen: React.FC<{
     initialBlockedReason ? supportPhone : null
   );
 
+  const finishCloudLogin = async (
+    firebaseUser: Awaited<ReturnType<typeof signInWithGooglePopup>>,
+    mode: 'shop' | 'admin',
+    hints?: { shopNameHint?: string; ownerNameHint?: string }
+  ) => {
+    const resolved = await resolveCloudSession(firebaseUser, {
+      preferMode: mode,
+      ...hints,
+    });
+    if (resolved.blockedReason) {
+      await signOutFirebase().catch(() => {});
+      setError(resolved.blockedReason);
+      setErrorSupportPhone(supportPhone);
+      return;
+    }
+    onSuccess(resolved.user, resolved.shop, {
+      isCloud: true,
+      cloudContext: resolved.shopDocId
+        ? { shopDocId: resolved.shopDocId, ownerUid: resolved.ownerUid }
+        : { shopDocId: '', ownerUid: resolved.ownerUid },
+    });
+  };
+
   const handleGoogleSignIn = async (mode: 'shop' | 'admin') => {
     setError(null);
     setErrorSupportPhone(null);
     setLoading(true);
     try {
       const googleUser = await signInWithGooglePopup();
-      const resolved = await resolveCloudSession(googleUser, { preferMode: mode });
-      if (resolved.blockedReason) {
-        await signOutFirebase().catch(() => {});
-        setError(resolved.blockedReason);
-        setErrorSupportPhone(supportPhone);
-        return;
-      }
-      onSuccess(resolved.user, resolved.shop, {
-        isCloud: true,
-        cloudContext: resolved.shopDocId
-          ? { shopDocId: resolved.shopDocId, ownerUid: resolved.ownerUid }
-          : { shopDocId: '', ownerUid: resolved.ownerUid },
-      });
+      await finishCloudLogin(googleUser, mode);
     } catch (err) {
       setError(formatFirebaseAuthError(err));
     } finally {
@@ -66,43 +81,24 @@ export const LoginScreen: React.FC<{
     }
   };
 
-  const handleLogin = async (e: React.FormEvent) => {
+  const handleMobileSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setErrorSupportPhone(null);
     setLoading(true);
     try {
-      const res = await api.login(mobile, password, tab);
-      onSuccess(res.user, res.shop, { isCloud: false });
-    } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.status === 404) {
-          setError(t.staticHostHint);
-        } else {
-          setError(err.message);
-          if (err.supportPhone) setErrorSupportPhone(err.supportPhone);
-        }
+      if (tab === 'shop' && shopAuthMode === 'register') {
+        const fbUser = await registerWithMobilePassword(mobile, password);
+        await finishCloudLogin(fbUser, 'shop', {
+          ownerNameHint: ownerName.trim(),
+          shopNameHint: shopName.trim(),
+        });
       } else {
-        setError('Unable to sign in. Please try again.');
+        const fbUser = await signInWithMobilePassword(mobile, password);
+        await finishCloudLogin(fbUser, tab);
       }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleClaimAdmin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setLoading(true);
-    try {
-      const res = await api.claimAdmin({ name: adminName, mobile, password });
-      onSuccess(res.user, res.shop, { isCloud: false });
     } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        setError(t.staticHostHint);
-      } else {
-        setError(err instanceof Error ? err.message : 'Could not create admin account.');
-      }
+      setError(formatFirebaseAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -114,7 +110,6 @@ export const LoginScreen: React.FC<{
     setErrorSupportPhone(null);
     setLoading(true);
     try {
-      // Instant standalone local Demo Shop (works offline and on static Vercel with zero 404!)
       const demo = buildDemoAuthSession();
       onSuccess(demo.user, demo.shop, { isDemo: true, isCloud: false, cloudContext: null });
     } finally {
@@ -122,7 +117,7 @@ export const LoginScreen: React.FC<{
     }
   };
 
-  const showClaimForm = tab === 'admin' && !adminClaimed;
+  const isRegister = tab === 'shop' && shopAuthMode === 'register';
 
   return (
     <div className="min-h-screen bg-[#F7F7F4] flex flex-col justify-between px-4 py-6 sm:px-6">
@@ -140,7 +135,7 @@ export const LoginScreen: React.FC<{
           </div>
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-[#EBEBE4] border border-black/5">
+        <div className="flex items-center gap-1 p-1 rounded-xl bg-[#EBEBE4] border border-black/5 shrink-0">
           <button
             type="button"
             onClick={() => onToggleLang('ne')}
@@ -166,7 +161,7 @@ export const LoginScreen: React.FC<{
       <div className="max-w-md w-full mx-auto my-6">
         <div className="bg-white rounded-3xl border border-black/10 shadow-sm p-6 sm:p-7">
           {/* Segmented Mode Switch */}
-          <div className="grid grid-cols-2 gap-1 p-1 bg-[#F1F1EC] rounded-xl mb-6">
+          <div className="grid grid-cols-2 gap-1 p-1 bg-[#F1F1EC] rounded-xl mb-5">
             <button
               type="button"
               onClick={() => {
@@ -187,6 +182,7 @@ export const LoginScreen: React.FC<{
               type="button"
               onClick={() => {
                 setTab('admin');
+                setShopAuthMode('login');
                 if (!mobile || mobile === '9800000001') {
                   setMobile(SUPER_ADMIN_MOBILE_ID);
                 }
@@ -204,7 +200,7 @@ export const LoginScreen: React.FC<{
           </div>
 
           <h1 className="text-xl font-bold text-[#111814]">
-            {showClaimForm ? t.adminClaimTitle : tab === 'admin' ? t.adminLoginTitle : t.loginTitle}
+            {tab === 'admin' ? t.adminLoginTitle : t.loginTitle}
           </h1>
           {tab === 'admin' && (
             <p className="text-xs text-[#4B554E] mt-1 font-mono tabular-nums">
@@ -229,16 +225,145 @@ export const LoginScreen: React.FC<{
             </div>
           )}
 
-          {/* PRIMARY CLOUD SIGN-IN (Works 100% standalone on Vercel + Firebase) */}
-          <div className="mt-5 space-y-3">
+          {/* Free Firebase Mobile Number + Password Form (No SMS needed!) */}
+          <form onSubmit={handleMobileSubmit} className="mt-5 space-y-3.5">
+            {tab === 'shop' && (
+              <div className="grid grid-cols-2 gap-1 p-1 bg-[#F7F7F4] border border-black/5 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShopAuthMode('login');
+                    setError(null);
+                  }}
+                  className={`min-h-[38px] rounded-lg text-xs font-bold transition ${
+                    shopAuthMode === 'login' ? 'bg-white text-[#14532D] shadow-sm' : 'text-[#4B554E]'
+                  }`}
+                >
+                  {t.loginTabShort}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShopAuthMode('register');
+                    setError(null);
+                  }}
+                  className={`min-h-[38px] rounded-lg text-xs font-bold transition ${
+                    shopAuthMode === 'register' ? 'bg-white text-[#14532D] shadow-sm' : 'text-[#4B554E]'
+                  }`}
+                >
+                  {t.registerTab}
+                </button>
+              </div>
+            )}
+
+            {isRegister && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="reg-owner" className="block text-sm font-semibold text-[#111814] mb-1">
+                    {t.yourName}
+                  </label>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-[#4B554E] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      id="reg-owner"
+                      type="text"
+                      required
+                      value={ownerName}
+                      onChange={(e) => setOwnerName(e.target.value)}
+                      className="w-full min-h-[48px] pl-10 pr-3 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px] text-[#111814] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label htmlFor="reg-shop" className="block text-sm font-semibold text-[#111814] mb-1">
+                    {t.shopName}
+                  </label>
+                  <input
+                    id="reg-shop"
+                    type="text"
+                    required
+                    value={shopName}
+                    onChange={(e) => setShopName(e.target.value)}
+                    className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px] text-[#111814] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label htmlFor="login-mobile" className="block text-sm font-semibold text-[#111814] mb-1">
+                {t.mobileLabel}
+              </label>
+              <div className="relative">
+                <Phone className="w-5 h-5 text-[#4B554E] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  id="login-mobile"
+                  type="tel"
+                  inputMode="tel"
+                  autoComplete="username"
+                  required
+                  placeholder={t.mobilePlaceholder}
+                  value={mobile}
+                  onChange={(e) => setMobile(e.target.value)}
+                  className="w-full min-h-[50px] pl-11 pr-4 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px] font-mono tabular-nums text-[#111814] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="login-password" className="block text-sm font-semibold text-[#111814] mb-1">
+                {t.passwordLabel}
+              </label>
+              <div className="relative">
+                <Lock className="w-5 h-5 text-[#4B554E] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  id="login-password"
+                  type={showPass ? 'text' : 'password'}
+                  autoComplete={isRegister ? 'new-password' : 'current-password'}
+                  required
+                  minLength={isRegister ? 6 : 1}
+                  placeholder={t.passwordPlaceholder}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full min-h-[50px] pl-11 pr-12 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px] text-[#111814] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPass((v) => !v)}
+                  aria-label={showPass ? 'Hide password' : 'Show password'}
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center absolute right-1 top-1/2 -translate-y-1/2 text-[#4B554E] hover:text-[#111814]"
+                >
+                  {showPass ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full min-h-[52px] rounded-xl bg-[#14532D] hover:bg-[#0F4022] disabled:opacity-60 text-white font-bold text-sm sm:text-base shadow-sm active:scale-[0.99] transition"
+            >
+              {loading ? t.loggingIn : isRegister ? t.registerShopButton : t.loginButton}
+            </button>
+          </form>
+
+          {/* Divider */}
+          <div className="my-4 flex items-center gap-3 text-xs text-[#4B554E]">
+            <div className="h-px flex-1 bg-black/10" />
+            <span>{t.orContinueWith}</span>
+            <div className="h-px flex-1 bg-black/10" />
+          </div>
+
+          {/* Google Sign-In & Demo Shop */}
+          <div className="space-y-2.5">
             <button
               type="button"
               onClick={() => void handleGoogleSignIn(tab)}
               disabled={loading}
-              className="w-full min-h-[54px] px-4 rounded-xl bg-[#14532D] hover:bg-[#0F4022] disabled:opacity-60 text-white font-bold text-sm sm:text-base flex items-center justify-center gap-2.5 shadow-sm active:scale-[0.99] transition"
+              className="w-full min-h-[50px] px-4 rounded-xl bg-white hover:bg-[#F7F7F4] border border-black/15 disabled:opacity-60 text-[#111814] font-bold text-sm flex items-center justify-center gap-2.5 transition"
             >
-              <Chrome className="w-5 h-5 shrink-0" />
-              <span>{loading ? t.loggingIn : tab === 'admin' ? t.adminGoogleSignIn : t.googleLoginBtn}</span>
+              <Chrome className="w-5 h-5 text-[#14532D] shrink-0" />
+              <span>{tab === 'admin' ? t.adminGoogleSignIn : t.googleLoginBtn}</span>
             </button>
 
             {tab === 'shop' && (
@@ -246,95 +371,12 @@ export const LoginScreen: React.FC<{
                 type="button"
                 onClick={handleDemoFill}
                 disabled={loading}
-                className="w-full min-h-[48px] px-4 rounded-xl bg-[#F1F1EC] hover:bg-emerald-50 border border-[#14532D]/20 text-[#14532D] font-semibold text-sm transition"
+                className="w-full min-h-[46px] px-4 rounded-xl bg-[#F1F1EC] hover:bg-emerald-50 border border-[#14532D]/15 text-[#14532D] font-semibold text-sm transition"
               >
                 {t.demoFillButton}
               </button>
             )}
           </div>
-
-          {/* Secondary Mobile & Password Form (for local Express server mode) */}
-          <details className="mt-5 pt-4 border-t border-black/10 group">
-            <summary className="cursor-pointer select-none text-xs font-semibold text-[#4B554E] hover:text-[#111814] text-center list-none">
-              {t.mobilePasswordOption}
-            </summary>
-
-            <form onSubmit={showClaimForm ? handleClaimAdmin : handleLogin} className="mt-4 space-y-3.5">
-              {showClaimForm && (
-                <div>
-                  <label htmlFor="claim-name" className="block text-sm font-semibold text-[#111814] mb-1.5">
-                    {t.yourName}
-                  </label>
-                  <div className="relative">
-                    <User className="w-5 h-5 text-[#4B554E] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      id="claim-name"
-                      type="text"
-                      required
-                      value={adminName}
-                      onChange={(e) => setAdminName(e.target.value)}
-                      className="w-full min-h-[48px] pl-11 pr-4 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px] text-[#111814] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <label htmlFor="login-mobile" className="block text-sm font-semibold text-[#111814] mb-1.5">
-                  {t.mobileLabel}
-                </label>
-                <div className="relative">
-                  <Phone className="w-5 h-5 text-[#4B554E] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    id="login-mobile"
-                    type="tel"
-                    inputMode="tel"
-                    autoComplete="username"
-                    required
-                    placeholder={t.mobilePlaceholder}
-                    value={mobile}
-                    onChange={(e) => setMobile(e.target.value)}
-                    className="w-full min-h-[48px] pl-11 pr-4 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px] font-mono tabular-nums text-[#111814] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="login-password" className="block text-sm font-semibold text-[#111814] mb-1.5">
-                  {t.passwordLabel}
-                </label>
-                <div className="relative">
-                  <Lock className="w-5 h-5 text-[#4B554E] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    id="login-password"
-                    type={showPass ? 'text' : 'password'}
-                    autoComplete="current-password"
-                    required
-                    placeholder={t.passwordPlaceholder}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="w-full min-h-[48px] pl-11 pr-12 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px] text-[#111814] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPass((v) => !v)}
-                    aria-label={showPass ? 'Hide password' : 'Show password'}
-                    className="min-w-[44px] min-h-[44px] flex items-center justify-center absolute right-1 top-1/2 -translate-y-1/2 text-[#4B554E] hover:text-[#111814]"
-                  >
-                    {showPass ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-                  </button>
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full min-h-[48px] rounded-xl bg-[#F1F1EC] hover:bg-neutral-200 disabled:opacity-60 text-[#111814] font-bold text-sm transition"
-              >
-                {loading ? t.loggingIn : showClaimForm ? t.adminClaimButton : t.loginButton}
-              </button>
-            </form>
-          </details>
         </div>
         <div className="mt-4">
           <PWAInstallButton label={t.installApp} />

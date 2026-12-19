@@ -7,7 +7,10 @@ import { updateCloudShopDetails } from '../lib/cloudBackend';
 import { getTranslations } from '../lib/i18n';
 import { compressImageFile } from '../lib/imageCompress';
 import {
+  authEmailToMobile,
+  changeCurrentMobilePassword,
   formatFirebaseAuthError,
+  isMobileAuthFirebaseUser,
   signInWithGooglePopup,
   signOutFirebase,
   subscribeFirebaseAuth,
@@ -40,7 +43,8 @@ export const SettingsScreen: React.FC<{
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const cloudCtx = syncEngine.getCloudContext();
   const isDemo = syncEngine.isLocalDemoMode();
-  const isStandalone = Boolean(cloudCtx) || isDemo;
+  const isMobileCloudUser = isMobileAuthFirebaseUser(cloudUser);
+  const canChangePassword = isMobileCloudUser || (!cloudCtx && !isDemo);
 
   useEffect(() => {
     return subscribeFirebaseAuth((u) => setCloudUser(u));
@@ -147,12 +151,16 @@ export const SettingsScreen: React.FC<{
     e.preventDefault();
     setSavingPass(true);
     try {
-      await api.changePassword(currPass, newPass);
+      if (isMobileCloudUser) {
+        await changeCurrentMobilePassword(currPass, newPass);
+      } else {
+        await api.changePassword(currPass, newPass);
+      }
       setCurrPass('');
       setNewPass('');
       onNotify('Password updated.');
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to update password.', 'error');
+      onNotify(formatFirebaseAuthError(err), 'error');
     } finally {
       setSavingPass(false);
     }
@@ -204,7 +212,14 @@ export const SettingsScreen: React.FC<{
           </div>
         </div>
 
-        {!cloudUser ? (
+        {cloudCtx && cloudUser ? (
+          <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-[#14532D] font-semibold">
+            {t.cloudConnectedAs}:{' '}
+            <span className="font-mono tabular-nums">
+              {isMobileCloudUser ? authEmailToMobile(cloudUser.email) : cloudUser.email || cloudUser.displayName}
+            </span>
+          </div>
+        ) : !cloudUser ? (
           <button
             type="button"
             disabled={cloudSyncing}
@@ -344,8 +359,8 @@ export const SettingsScreen: React.FC<{
         </button>
       </form>
 
-      {/* Change Password (only shown in legacy mobile/password server mode) */}
-      {!isStandalone && (
+      {/* Change Password (shown for Firebase Mobile+Password accounts or legacy server mode) */}
+      {canChangePassword && (
         <form onSubmit={handleChangePassword} className="bg-white rounded-2xl border border-black/10 p-5 space-y-4">
           <h2 className="text-base font-bold text-[#111814]">{t.changePasswordHeading}</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

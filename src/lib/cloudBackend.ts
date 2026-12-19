@@ -43,9 +43,13 @@ import {
   type ShopPlan,
 } from './businessRules';
 import {
+  authEmailToMobile,
   BOOTSTRAP_ADMIN_EMAIL,
+  createMobileAccountWithoutSwitching,
   db,
   handleFirestoreError,
+  isAuthorizedFirebaseUser,
+  isMobileAuthFirebaseUser,
   OperationType,
   SUPER_ADMIN_MOBILE_ID,
 } from './firebase';
@@ -162,7 +166,7 @@ export function isBootstrapAdminUser(user: User | null): boolean {
 
 export async function isCloudAdminUser(user: User): Promise<boolean> {
   if (isBootstrapAdminUser(user)) return true;
-  if (!user.emailVerified) return false;
+  if (!isAuthorizedFirebaseUser(user)) return false;
   try {
     const snap = await getDoc(doc(db, 'admins', user.uid));
     return snap.exists();
@@ -223,19 +227,25 @@ async function ensureUserDocs(user: User, role: 'admin' | 'owner', activeShopDoc
   try {
     const privRef = doc(db, 'users', user.uid, 'private', 'info');
     const privSnap = await getDoc(privRef);
-    const email = clip(user.email || '', 160).toLowerCase();
+    const mobileAlias = authEmailToMobile(user.email);
+    const email = mobileAlias ? '' : clip(user.email || '', 160).toLowerCase();
+    const mobileVal = mobileAlias || (role === 'admin' ? SUPER_ADMIN_MOBILE_ID : '');
     if (!privSnap.exists()) {
       await setDoc(privRef, {
         uid: user.uid,
         email,
-        mobile: role === 'admin' ? SUPER_ADMIN_MOBILE_ID : '',
+        mobile: mobileVal,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
       await setDoc(
         privRef,
-        { email, updatedAt: serverTimestamp() },
+        {
+          email,
+          ...(mobileVal ? { mobile: mobileVal } : {}),
+          updatedAt: serverTimestamp(),
+        },
         { merge: true }
       );
     }
@@ -254,22 +264,27 @@ export interface ResolvedCloudSession {
 
 export async function resolveCloudSession(
   firebaseUser: User,
-  options?: { preferMode?: 'shop' | 'admin' }
+  options?: { preferMode?: 'shop' | 'admin'; shopNameHint?: string; ownerNameHint?: string }
 ): Promise<ResolvedCloudSession> {
-  if (!firebaseUser.emailVerified) {
-    throw new Error('Please use a verified Google account to sign in.');
+  if (!isAuthorizedFirebaseUser(firebaseUser)) {
+    throw new Error('Please sign in with a verified Google account or a 10-digit Mobile + Password login.');
   }
+
+  const isMobileLogin = isMobileAuthFirebaseUser(firebaseUser);
+  const mobileFromAlias = authEmailToMobile(firebaseUser.email);
 
   const isAdmin = await isCloudAdminUser(firebaseUser);
   if (isAdmin && options?.preferMode !== 'shop') {
-    await ensureCloudAdminRecord(firebaseUser);
+    if (firebaseUser.emailVerified) {
+      await ensureCloudAdminRecord(firebaseUser);
+    }
     await ensureUserDocs(firebaseUser, 'admin');
     return {
       user: {
         id: 1,
         shopId: null,
         name: clip(firebaseUser.displayName || 'Raaz (Super Admin)', 120) || 'Raaz (Super Admin)',
-        mobile: SUPER_ADMIN_MOBILE_ID,
+        mobile: mobileFromAlias || SUPER_ADMIN_MOBILE_ID,
         role: 'admin',
       },
       shop: null,
@@ -279,6 +294,11 @@ export async function resolveCloudSession(
   }
 
   if (options?.preferMode === 'admin' && !isAdmin) {
+    if (isMobileLogin) {
+      throw new Error(
+        `Mobile ID ${mobileFromAlias || SUPER_ADMIN_MOBILE_ID} is not enabled for Super Admin yet. First sign in once with Google (${BOOTSTRAP_ADMIN_EMAIL}) and set your Mobile Login Password in Admin Panel → Account.`
+      );
+    }
     throw new Error(
       `This Google account (${firebaseUser.email || 'unknown'}) is not authorized for Super Admin. Use ${BOOTSTRAP_ADMIN_EMAIL}.`
     );
@@ -286,7 +306,7 @@ export async function resolveCloudSession(
 
   // Shopkeeper login: find owned shop first
   const uid = firebaseUser.uid;
-  const emailLower = (firebaseUser.email || '').trim().toLowerCase();
+  const emailLower = firebaseUser.emailVerified ? (firebaseUser.email || '').trim().toLowerCase() : '';
   let shopDocId: string | null = null;
   let shopData: DocumentData | null = null;
 
@@ -302,8 +322,8 @@ export async function resolveCloudSession(
     handleFirestoreError(error, OperationType.LIST, 'shops');
   }
 
-  // Check if Super Admin pre-created an unclaimed shop for this Google email
-  if (!shopDocId && emailLower) {
+  // Check if Super Admin pre-created an unclaimed shop for this VERIFIED Google email
+  if (!shopDocId && firebaseUser.emailVerified && emailLower) {
     try {
       const unclaimedSnap = await getDocs(
         query(
@@ -328,24 +348,26 @@ export async function resolveCloudSession(
     }
   }
 
-  // First-time Google shopkeeper: auto-provision a clean 7-day Demo workspace in Firestore
+  // First-time shopkeeper: auto-provision a clean 7-day Demo workspace in Firestore
   if (!shopDocId || !shopData) {
     const localShopId = makeNumericId();
     shopDocId = safeId('shop', `${uid.slice(0, 24)}_${localShopId}`);
-    const displayName = clip(firebaseUser.displayName || 'My Shop', 120) || 'My Shop';
+    const fallbackName = options?.ownerNameHint?.trim() || firebaseUser.displayName || mobileFromAlias || 'My Shop';
+    const displayName = clip(fallbackName, 120) || 'My Shop';
+    const shopName = clip(options?.shopNameHint?.trim() || `${displayName}'s Shop`, 160);
     const newShop = {
       ownerUid: uid,
       localShopId,
-      name: `${displayName}'s Shop`,
+      name: shopName,
       address: '',
-      phone: '',
+      phone: mobileFromAlias,
       pan: '',
       plan: 'Demo' as ShopPlan,
       planExpiry: getNptDateOffsetString(7),
       isActive: true,
       language: 'ne' as Language,
       ownerName: displayName,
-      ownerMobile: '',
+      ownerMobile: mobileFromAlias,
       ownerEmail: emailLower,
       claimed: true,
       createdAt: serverTimestamp(),
@@ -374,7 +396,7 @@ export async function resolveCloudSession(
       id: shop.id,
       shopId: shop.id,
       name: clip(String(shopData.ownerName || firebaseUser.displayName || 'Shop Owner'), 120),
-      mobile: String(shopData.ownerMobile || ''),
+      mobile: String(shopData.ownerMobile || mobileFromAlias || ''),
       role: 'owner',
     },
     shop,
@@ -1090,6 +1112,24 @@ export async function adminListCloudShops(): Promise<{
   };
 }
 
+export async function adminEnableCloudMobileLogin(
+  mobile: string,
+  password: string
+): Promise<{ uid: string; email: string }> {
+  const { uid, email } = await createMobileAccountWithoutSwitching(mobile, password);
+  const path = `admins/${uid}`;
+  try {
+    await setDoc(doc(db, 'admins', uid), {
+      uid,
+      email: clip(email, 160).toLowerCase(),
+      createdAt: serverTimestamp(),
+    });
+    return { uid, email };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
 export async function adminCreateCloudShop(
   adminUid: string,
   payload: {
@@ -1102,14 +1142,30 @@ export async function adminCreateCloudShop(
     ownerName: string;
     ownerMobile: string;
     ownerEmail: string;
+    ownerPassword?: string;
   }
 ): Promise<string> {
+  const ownerEmail = clip(payload.ownerEmail, 160).toLowerCase();
+  const rawPassword = payload.ownerPassword ?? '';
+  if (!ownerEmail && rawPassword.length < 6) {
+    throw new Error('Enter either Owner Google Email or a Mobile Login Password (min 6 characters).');
+  }
+
+  let ownerUid = adminUid;
+  let claimed = false;
+
+  if (rawPassword) {
+    const mobileAccount = await createMobileAccountWithoutSwitching(payload.ownerMobile, rawPassword);
+    ownerUid = mobileAccount.uid;
+    claimed = true;
+  }
+
   const localShopId = makeNumericId();
   const docId = safeId('shop', localShopId);
   const path = `shops/${docId}`;
   try {
     await setDoc(doc(db, 'shops', docId), {
-      ownerUid: adminUid,
+      ownerUid,
       localShopId,
       name: clip(payload.name, 160) || 'New Shop',
       address: clip(payload.address, 240),
@@ -1120,9 +1176,9 @@ export async function adminCreateCloudShop(
       isActive: true,
       language: 'ne',
       ownerName: clip(payload.ownerName, 120),
-      ownerMobile: clip(payload.ownerMobile, 32),
-      ownerEmail: clip(payload.ownerEmail, 160).toLowerCase(),
-      claimed: false,
+      ownerMobile: clip(normalizeNepaliMobile(payload.ownerMobile) || payload.ownerMobile, 32),
+      ownerEmail,
+      claimed,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });

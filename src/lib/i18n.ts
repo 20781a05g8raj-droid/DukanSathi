@@ -235,6 +235,14 @@ export interface Translations {
   unclaimedBadge: string;
   mobilePasswordOption: string;
   staticHostHint: string;
+  registerTab: string;
+  loginTabShort: string;
+  registerShopButton: string;
+  adminMobileSetupTitle: string;
+  adminMobileSetupHint: string;
+  adminMobileSetupButton: string;
+  ownerEmailOptionalLabel: string;
+  ownerPasswordOptionalLabel: string;
 }
 
 const EN: Translations = {
@@ -470,8 +478,16 @@ const EN: Translations = {
   ownerEmailLabel: 'Owner Google Email (for cloud login)',
   ownerEmailPlaceholder: 'owner@gmail.com',
   unclaimedBadge: 'Waiting for Google login',
-  mobilePasswordOption: 'Or use Mobile & Password (Local Server)',
-  staticHostHint: 'Cloud hosting detected — please sign in with Google above (or try Demo Shop).',
+  mobilePasswordOption: 'or sign in with Mobile & Password',
+  staticHostHint: 'Cloud hosting detected — please sign in with Google or Mobile & Password.',
+  registerTab: 'New Shop',
+  loginTabShort: 'Log In',
+  registerShopButton: 'Create Free Shop Account',
+  adminMobileSetupTitle: 'Enable Mobile Login (No SMS)',
+  adminMobileSetupHint: 'Set a password once to sign in as Super Admin on Vercel using Mobile ID 9811110703 + Password (100% free via Firebase).',
+  adminMobileSetupButton: 'Enable Mobile Password Login',
+  ownerEmailOptionalLabel: 'Owner Google Email (optional)',
+  ownerPasswordOptionalLabel: 'Mobile Login Password (optional, min 6)',
 };
 
 const NE: Translations = {
@@ -707,8 +723,16 @@ const NE: Translations = {
   ownerEmailLabel: 'मालिकको Google ईमेल (लग-इनको लागि)',
   ownerEmailPlaceholder: 'owner@gmail.com',
   unclaimedBadge: 'Google लग-इनको प्रतीक्षामा',
-  mobilePasswordOption: 'वा मोबाइल र पासवर्ड (लोकल सर्भर)',
-  staticHostHint: 'क्लाउड होस्टिङमा कृपया माथिको Google बटनबाट लग-इन गर्नुहोस् (वा Demo Shop चलाउनुहोस्)।',
+  mobilePasswordOption: 'वा मोबाइल नम्बर र पासवर्डबाट',
+  staticHostHint: 'कृपया Google वा मोबाइल नम्बर र पासवर्डबाट लग-इन गर्नुहोस्।',
+  registerTab: 'नयाँ पसल',
+  loginTabShort: 'लग-इन',
+  registerShopButton: 'नयाँ पसल खाता खोल्नुहोस्',
+  adminMobileSetupTitle: 'मोबाइल लग-इन चालु गर्नुहोस् (SMS बिना)',
+  adminMobileSetupHint: 'एक पटक पासवर्ड राख्नुहोस्, त्यसपछि Vercel मा मोबाइल ID 9811110703 र पासवर्डबाट सुपर एडमिन लग-इन हुनेछ (१००% निःशुल्क)।',
+  adminMobileSetupButton: 'मोबाइल पासवर्ड सेट गर्नुहोस्',
+  ownerEmailOptionalLabel: 'मालिकको Google ईमेल (वैकल्पिक)',
+  ownerPasswordOptionalLabel: 'मोबाइल लग-इन पासवर्ड (वैकल्पिक, कम्तिमा ६)',
 };
 
 export function getTranslations(lang: Language): Translations {

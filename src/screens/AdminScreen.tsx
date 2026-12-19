@@ -34,6 +34,7 @@ import {
 } from '../lib/api';
 import {
   adminCreateCloudShop,
+  adminEnableCloudMobileLogin,
   adminInspectCloudShop,
   adminListCloudShops,
   adminUpdateCloudShop,
@@ -41,7 +42,11 @@ import {
   type CloudAdminShopDTO,
 } from '../lib/cloudBackend';
 import {
+  auth,
   BOOTSTRAP_ADMIN_EMAIL,
+  changeCurrentMobilePassword,
+  formatFirebaseAuthError,
+  isMobileAuthFirebaseUser,
   signInWithGooglePopup,
   SUPER_ADMIN_MOBILE_ID,
 } from '../lib/firebase';
@@ -257,6 +262,7 @@ export const AdminScreen: React.FC<{
           ownerName: cOwnerName.trim(),
           ownerMobile: cOwnerMobile.trim(),
           ownerEmail: cOwnerEmail.trim(),
+          ownerPassword: cOwnerPass,
         });
       } else {
         await api.adminCreateShop({
@@ -283,7 +289,7 @@ export const AdminScreen: React.FC<{
       await loadShops();
       onNotify('Shop created successfully.');
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to create shop.', 'error');
+      onNotify(formatFirebaseAuthError(err), 'error');
     } finally {
       setSavingCreate(false);
     }
@@ -338,12 +344,13 @@ export const AdminScreen: React.FC<{
     setAccNewPass('');
     setAccGoogleToken('');
     if (isCloudMode) {
+      const mobileLoginActive = isMobileAuthFirebaseUser(auth.currentUser);
       setAdminAccount({
         id: 1,
         name: 'Raaz (Super Admin)',
         mobile: SUPER_ADMIN_MOBILE_ID,
-        hasPassword: false,
-        envManaged: true,
+        hasPassword: mobileLoginActive,
+        envManaged: false,
         adminEmail: BOOTSTRAP_ADMIN_EMAIL,
       });
       setAccName('Raaz (Super Admin)');
@@ -367,7 +374,7 @@ export const AdminScreen: React.FC<{
       setAccGoogleToken(tok);
       onNotify('Google account verified. You can now save a new ID or password.');
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Google verification failed.', 'error');
+      onNotify(formatFirebaseAuthError(err), 'error');
     }
   };
 
@@ -375,6 +382,18 @@ export const AdminScreen: React.FC<{
     e.preventDefault();
     setSavingAccount(true);
     try {
+      if (isCloudMode) {
+        if (isMobileAuthFirebaseUser(auth.currentUser)) {
+          await changeCurrentMobilePassword(accCurrPass, accNewPass);
+        } else {
+          await adminEnableCloudMobileLogin(accMobile.trim() || SUPER_ADMIN_MOBILE_ID, accNewPass);
+        }
+        setAccCurrPass('');
+        setAccNewPass('');
+        setAccountOpen(false);
+        onNotify(t.adminAccountUpdated);
+        return;
+      }
       const res = await api.adminUpdateAccount({
         name: accName.trim(),
         mobile: accMobile.trim(),
@@ -391,7 +410,7 @@ export const AdminScreen: React.FC<{
       setAccountOpen(false);
       onNotify(t.adminAccountUpdated);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to update admin credentials.', 'error');
+      onNotify(formatFirebaseAuthError(err), 'error');
     } finally {
       setSavingAccount(false);
     }
@@ -1332,16 +1351,16 @@ export const AdminScreen: React.FC<{
               </div>
               {isCloudMode ? (
                 <div>
-                  <label htmlFor="adm-owner-email" className="block text-sm font-semibold text-[#111814] mb-1">
-                    {t.ownerEmailLabel}
+                  <label htmlFor="adm-owner-pass" className="block text-sm font-semibold text-[#111814] mb-1">
+                    {t.ownerPasswordOptionalLabel}
                   </label>
                   <input
-                    id="adm-owner-email"
-                    type="email"
-                    required
-                    placeholder={t.ownerEmailPlaceholder}
-                    value={cOwnerEmail}
-                    onChange={(e) => setCOwnerEmail(e.target.value)}
+                    id="adm-owner-pass"
+                    type="password"
+                    minLength={6}
+                    value={cOwnerPass}
+                    onChange={(e) => setCOwnerPass(e.target.value)}
+                    placeholder={t.passwordPlaceholder}
                     className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px]"
                   />
                 </div>
@@ -1362,6 +1381,22 @@ export const AdminScreen: React.FC<{
                 </div>
               )}
             </div>
+
+            {isCloudMode && (
+              <div>
+                <label htmlFor="adm-owner-email" className="block text-sm font-semibold text-[#111814] mb-1">
+                  {t.ownerEmailOptionalLabel}
+                </label>
+                <input
+                  id="adm-owner-email"
+                  type="email"
+                  placeholder={t.ownerEmailPlaceholder}
+                  value={cOwnerEmail}
+                  onChange={(e) => setCOwnerEmail(e.target.value)}
+                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px]"
+                />
+              </div>
+            )}
           </div>
 
           <button
@@ -1464,11 +1499,16 @@ export const AdminScreen: React.FC<{
           <LoadingSkeleton rows={3} />
         ) : (
           <form onSubmit={handleSaveAdminAccount} className="space-y-4">
-            {adminAccount.envManaged && (
+            {isCloudMode && (
+              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-[#14532D]">
+                <div className="font-bold">{t.adminMobileSetupTitle}</div>
+                <p className="mt-1 font-normal text-[#111814]/80">{t.adminMobileSetupHint}</p>
+              </div>
+            )}
+
+            {!isCloudMode && adminAccount.envManaged && (
               <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900">
-                {isCloudMode
-                  ? `Managed by Firebase Google Auth (${adminAccount.adminEmail}) · Mobile ID: ${adminAccount.mobile}`
-                  : t.adminEnvManagedNote}
+                {t.adminEnvManagedNote}
               </div>
             )}
 
@@ -1480,7 +1520,7 @@ export const AdminScreen: React.FC<{
                 id="adm-acc-name"
                 type="text"
                 required
-                disabled={adminAccount.envManaged}
+                disabled={isCloudMode || adminAccount.envManaged}
                 value={accName}
                 onChange={(e) => setAccName(e.target.value)}
                 className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px] disabled:opacity-60"
@@ -1496,7 +1536,7 @@ export const AdminScreen: React.FC<{
                 type="tel"
                 inputMode="tel"
                 required
-                disabled={adminAccount.envManaged}
+                disabled={isCloudMode || adminAccount.envManaged}
                 value={accMobile}
                 onChange={(e) => setAccMobile(e.target.value)}
                 className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px] font-mono tabular-nums disabled:opacity-60"
@@ -1513,18 +1553,21 @@ export const AdminScreen: React.FC<{
                     <input
                       id="adm-acc-curr"
                       type="password"
+                      required={isCloudMode}
                       value={accCurrPass}
                       onChange={(e) => setAccCurrPass(e.target.value)}
                       placeholder={t.passwordPlaceholder}
                       className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px]"
                     />
-                    <button
-                      type="button"
-                      onClick={() => void handleVerifyAccountWithGoogle()}
-                      className="text-xs font-bold text-[#14532D] hover:underline"
-                    >
-                      {t.adminVerifyWithGoogle} ({adminAccount.adminEmail})
-                    </button>
+                    {!isCloudMode && (
+                      <button
+                        type="button"
+                        onClick={() => void handleVerifyAccountWithGoogle()}
+                        className="text-xs font-bold text-[#14532D] hover:underline"
+                      >
+                        {t.adminVerifyWithGoogle} ({adminAccount.adminEmail})
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -1542,7 +1585,7 @@ export const AdminScreen: React.FC<{
                     id="adm-acc-new"
                     type="password"
                     minLength={6}
-                    required={!adminAccount.hasPassword}
+                    required={!adminAccount.hasPassword || isCloudMode}
                     value={accNewPass}
                     onChange={(e) => setAccNewPass(e.target.value)}
                     placeholder={t.passwordPlaceholder}
@@ -1555,7 +1598,7 @@ export const AdminScreen: React.FC<{
                   disabled={savingAccount}
                   className="w-full min-h-[52px] rounded-xl bg-[#14532D] hover:bg-[#0F4022] disabled:opacity-60 text-white font-bold text-base transition"
                 >
-                  {t.saveChanges}
+                  {isCloudMode && !adminAccount.hasPassword ? t.adminMobileSetupButton : t.saveChanges}
                 </button>
               </>
             )}
