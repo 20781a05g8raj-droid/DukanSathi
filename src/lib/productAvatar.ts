@@ -112,54 +112,70 @@ const FALLBACK_PALETTES: Array<
   PALETTES.care,
 ];
 
-const CATEGORY_RULES: Array<{ category: Exclude<ProductAvatarCategory, 'default'>; pattern: RegExp }> = [
+const CATEGORY_RULES: Array<{
+  category: Exclude<ProductAvatarCategory, 'default'>;
+  pattern: RegExp;
+  devanagari?: RegExp;
+}> = [
   {
     category: 'tea',
     pattern: /\b(tea|chai|chiya|coffee|nescafe|bru|green\s*tea|matcha)\b/i,
+    devanagari: /चिया|कफी|चाय/,
   },
   {
     category: 'dairy',
     pattern: /\b(milk|dudh|curd|dahi|butter|ghee|paneer|cheese|amul|ddc|yogurt|lassi)\b/i,
+    devanagari: /दूध|दुध|दही|घ्यू|घी|पनीर|मक्खन|बटर|लस्सी/,
   },
   {
     category: 'oil',
     pattern: /\b(oil|tel|mustard|tori|sunflower|soyabean|refine|refined|dalda|olive|coconut\s*oil|kesh|amla)\b/i,
+    devanagari: /तेल|तोरी|डाल्डा/,
   },
   {
     category: 'drink',
     pattern: /\b(water|pani|paani|coke|cola|pepsi|sprite|fanta|dew|juice|frooti|real|red\s*bull|drink|soda|energy|sting|squash)\b/i,
+    devanagari: /पानी|जुस|कोक|पेप्सी|सोडा|सर्बत/,
   },
   {
     category: 'grain',
     pattern: /\b(rice|chawal|chamal|basmati|mansuli|atta|flour|pitho|maida|suji|besan|dal|daal|lentil|chana|rajma|beans|wheat|gehu|oats|poha|chiura|grain)\b/i,
+    devanagari: /चामल|चावल|बासमती|दाल|आटा|पिठो|मैदा|सुजी|बेसन|चिउरा|चना|राजमा|गहुँ|गेहूँ|बोडी|सिमी/,
   },
   {
     category: 'snack',
     pattern: /\b(biscuit|cookie|oreo|parle|marie|tiger|noodle|noodles|wai\s*wai|maggie|maggi|chowmein|ramen|pasta|chips|lays|kurkure|namkeen|bhujia|mixture|puff|bread|roti|rusk|popcorn|snack|crisp)\b/i,
+    devanagari: /चाउचाउ|बिस्कुट|चिप्स|कुरकुरे|पाउरोटी|रोटी|रस्क|नमकीन|भुजिया|मिक्सचर|पफ|पास्ता|म्यागी/,
   },
   {
     category: 'soap',
     pattern: /\b(soap|sabun|detergent|surf|rin|tide|ariel|wheel|harpic|vim|liquid|wash|shampoo|conditioner|bleach|cleaner|phenyl|colin|sanit)\b/i,
+    devanagari: /साबुन|सर्फ|डिटर्जेन्ट|स्याम्पु|फिनाइल|हार्पिक|भिम/,
   },
   {
     category: 'spice',
     pattern: /\b(masala|spice|haldi|turmeric|besar|jeera|cumin|chilli|mirch|khursani|salt|namak|nun|pepper|coriander|dhaniya|garam|achar|pickle|sauce|ketchup|soy|vinegar)\b/i,
+    devanagari: /मसला|बेसार|हल्दी|जिरा|जीरा|खुर्सानी|मिर्च|नुन|नून|नमक|धनिया|अचार|सस|भिनिगर/,
   },
   {
     category: 'sweet',
     pattern: /\b(sugar|chini|jaggery|gud|chaku|honey|maha|jam|chocolate|cadbury|dairy\s*milk|kitkat|candy|toffee|sweet|mithai|cake|pastry|glucose)\b/i,
+    devanagari: /चिनी|चीनी|सक्खर|गुड|चाकु|मह|ज्याम्|चकलेट|मिठाई|केक|टफी|क्यान्डी/,
   },
   {
     category: 'health',
     pattern: /\b(medicine|tablet|capsule|syrup|balm|vicks|zandu|amrit|dettol|savlon|bandage|ors|pain|chyawanprash|ayur|health|vitamin|glucon|honitus|pudinhara)\b/i,
+    devanagari: /औषधि|ट्याब्लेट|क्याप्सुल|सिरप|बाम|भिटामिन|च्यवनप्राश|जीवनजल|आयुर्वेद/,
   },
   {
     category: 'care',
     pattern: /\b(paste|toothpaste|colgate|pepsodent|sensodyne|brush|cream|lotion|powder|talc|ponds|fair|nivea|vaseline|lip|face|wash|boro|deo|perfume|razor|blade|pad|diaper)\b/i,
+    devanagari: /मञ्जन|पेस्ट|टुथपेस्ट|ब्रस|क्रिम|लोसन|पाउडर|ब्लेड|प्याड|डाइपर|परफ्युम/,
   },
   {
     category: 'egg',
     pattern: /\b(egg|eggs|anda|phul)\b/i,
+    devanagari: /अण्डा|अन्डा|फुल/,
   },
 ];
 
@@ -201,7 +217,7 @@ export function detectProductAvatarCategory(
 ): ProductAvatarCategory {
   const combined = `${name || ''} ${company || ''}`.trim();
   for (const rule of CATEGORY_RULES) {
-    if (rule.pattern.test(combined)) {
+    if (rule.pattern.test(combined) || (rule.devanagari && rule.devanagari.test(combined))) {
       return rule.category;
     }
   }
