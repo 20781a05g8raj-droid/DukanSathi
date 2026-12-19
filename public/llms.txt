@@ -11,7 +11,7 @@ Live app: https://dukan-sathi-lyart.vercel.app/
 - **Stock & Purchase Tracking:** Manage product catalog, compressed product photos, low-stock alerts, and purchase ("Maal Aaya") entries.
 - **Invoice PDFs & WhatsApp Sharing:** Generate clean printable bills and share receipts directly via WhatsApp.
 - **Payment Tracking:** Supports Cash, eSewa, Khalti, and Udhaar split reporting in NPR (Rs.) using Asia/Kathmandu timezone.
-- **Offline-First PWA with Cloud Sync:** Works on slow or offline 4G networks, saves locally, and syncs automatically to Firebase cloud storage when back online.
+- **Offline-First PWA with Cloud Sync:** Works on slow or offline 4G networks, saves locally, and syncs automatically to Supabase PostgreSQL cloud storage when back online.
 
 ## Who It Is For
 

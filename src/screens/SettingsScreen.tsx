@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import { Camera, Cloud, LogOut, RefreshCw, Store, Unlink } from 'lucide-react';
-import type { User } from 'firebase/auth';
 import type { Language } from '../lib/businessRules';
 import { api, type ShopDTO } from '../lib/api';
 import { updateCloudShopDetails } from '../lib/cloudBackend';
@@ -9,13 +8,14 @@ import { compressImageFile } from '../lib/imageCompress';
 import {
   authEmailToMobile,
   changeCurrentMobilePassword,
-  formatFirebaseAuthError,
-  isMobileAuthFirebaseUser,
-  signInWithGooglePopup,
-  signOutFirebase,
-  subscribeFirebaseAuth,
-} from '../lib/firebase';
-import { pushShopWorkspaceToCloud } from '../lib/firestoreSync';
+  type CloudAuthUser,
+  formatCloudAuthError,
+  isMobileAuthUser,
+  signInWithGoogleOAuth,
+  signOutCloud,
+  subscribeCloudAuth,
+} from '../lib/supabase';
+import { pushShopWorkspaceToCloud } from '../lib/cloudSync';
 import { syncEngine } from '../lib/syncEngine';
 import { PWAInstallButton } from '../components/ui';
 
@@ -39,31 +39,23 @@ export const SettingsScreen: React.FC<{
   const [newPass, setNewPass] = useState('');
   const [savingPass, setSavingPass] = useState(false);
 
-  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [cloudUser, setCloudUser] = useState<CloudAuthUser | null>(null);
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const cloudCtx = syncEngine.getCloudContext();
   const isDemo = syncEngine.isLocalDemoMode();
-  const isMobileCloudUser = isMobileAuthFirebaseUser(cloudUser);
+  const isMobileCloudUser = isMobileAuthUser(cloudUser);
   const canChangePassword = isMobileCloudUser || (!cloudCtx && !isDemo);
 
   useEffect(() => {
-    return subscribeFirebaseAuth((u) => setCloudUser(u));
+    return subscribeCloudAuth((u) => setCloudUser(u));
   }, []);
 
   const handleConnectCloud = async () => {
     setCloudSyncing(true);
     try {
-      const signedInUser = await signInWithGooglePopup();
-      syncEngine.setActiveShopMeta(shop);
-      await pushShopWorkspaceToCloud({
-        user: signedInUser,
-        shop,
-        snapshot: syncEngine.getSnapshot(),
-      });
-      onNotify(t.cloudSyncSuccess);
+      await signInWithGoogleOAuth('shop');
     } catch (err) {
-      onNotify(formatFirebaseAuthError(err), 'error');
-    } finally {
+      onNotify(formatCloudAuthError(err), 'error');
       setCloudSyncing(false);
     }
   };
@@ -88,7 +80,7 @@ export const SettingsScreen: React.FC<{
 
   const handleDisconnectCloud = async () => {
     try {
-      await signOutFirebase();
+      await signOutCloud();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to disconnect.', 'error');
     }
@@ -126,6 +118,7 @@ export const SettingsScreen: React.FC<{
           address: updatedLocal.address,
           phone: updatedLocal.phone,
           pan: updatedLocal.pan,
+          logo,
         });
         onShopUpdated(updatedLocal);
         onNotify('Shop details saved.');
@@ -160,7 +153,7 @@ export const SettingsScreen: React.FC<{
       setNewPass('');
       onNotify('Password updated.');
     } catch (err) {
-      onNotify(formatFirebaseAuthError(err), 'error');
+      onNotify(formatCloudAuthError(err), 'error');
     } finally {
       setSavingPass(false);
     }

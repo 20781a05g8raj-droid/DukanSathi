@@ -1,19 +1,3 @@
-import type { User } from 'firebase/auth';
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  limit,
-  query,
-  serverTimestamp,
-  setDoc,
-  Timestamp,
-  updateDoc,
-  where,
-  writeBatch,
-  type DocumentData,
-} from 'firebase/firestore';
 import type {
   AdminPlatformSummaryDTO,
   AdminShopDTO,
@@ -37,7 +21,6 @@ import {
   normalizeNepaliMobile,
   normalizeSku,
   type BillRecordType,
-  type Language,
   type PaymentType,
   type ProductUnit,
   type ShopPlan,
@@ -45,14 +28,13 @@ import {
 import {
   authEmailToMobile,
   BOOTSTRAP_ADMIN_EMAIL,
+  type CloudAuthUser,
   createMobileAccountWithoutSwitching,
-  db,
-  handleFirestoreError,
-  isAuthorizedFirebaseUser,
-  isMobileAuthFirebaseUser,
-  OperationType,
+  isAuthorizedCloudUser,
+  isMobileAuthUser,
   SUPER_ADMIN_MOBILE_ID,
-} from './firebase';
+  supabase,
+} from './supabase';
 import {
   computeLocalCustomerHistory,
   computeLocalDailyReport,
@@ -72,197 +54,189 @@ function clip(str: string | null | undefined, max: number): string {
   return (str ?? '').trim().slice(0, max);
 }
 
-function toIsoString(val: unknown): string {
-  if (val instanceof Timestamp) return val.toDate().toISOString();
+let lastGeneratedId = 0;
+function makeNumericId(): number {
+  const now = Math.floor(Date.now() % 1_000_000_000) * 1000 + Math.floor(Math.random() * 1000);
+  if (now <= lastGeneratedId) {
+    lastGeneratedId += 1;
+    return lastGeneratedId;
+  }
+  lastGeneratedId = now;
+  return now;
+}
+
+function isoDate(val: unknown): string {
+  if (typeof val === 'string' && val.length >= 10) return val.slice(0, 10);
+  return getNptDateString();
+}
+
+function isoTime(val: unknown): string {
   if (typeof val === 'string' && val) return val;
   return new Date().toISOString();
 }
 
-function makeNumericId(): number {
-  return Math.max(1, Math.floor((Date.now() % 900_000_000) + Math.floor(Math.random() * 1000)));
-}
-
-function safeId(prefix: string, raw: string | number): string {
-  const clean = String(raw).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
-  return `${prefix}_${clean || makeNumericId()}`.slice(0, 120);
-}
-
-function productDocId(localId: number): string {
-  return `prod_${String(Math.trunc(localId)).replace('-', 'n')}`;
-}
-
-function billDocId(localId: number): string {
-  return `bill_${String(Math.trunc(localId)).replace('-', 'n')}`;
-}
-
-function customerDocId(localId: number): string {
-  return `cust_${String(Math.trunc(localId)).replace('-', 'n')}`;
-}
-
-function entryDocId(localId: number): string {
-  return `entry_${String(Math.trunc(localId)).replace('-', 'n')}`;
-}
-
-function mapShopDoc(id: string, d: DocumentData): ShopDTO {
+function mapShopRow(row: Record<string, unknown>): ShopDTO {
+  const plan = (['Demo', 'Basic', 'Standard'].includes(String(row.plan))
+    ? row.plan
+    : 'Demo') as ShopPlan;
   return {
-    id: typeof d.localShopId === 'number' && d.localShopId > 0 ? d.localShopId : 1,
-    name: String(d.name ?? 'My Shop'),
-    address: String(d.address ?? ''),
-    phone: String(d.phone ?? ''),
-    pan: String(d.pan ?? ''),
-    logo: null,
-    plan: (d.plan as ShopPlan) || 'Demo',
-    planExpiry: String(d.planExpiry ?? getNptDateOffsetString(30)),
-    isActive: d.isActive !== false,
-    language: (d.language as Language) === 'en' ? 'en' : 'ne',
+    id: Math.max(1, Math.trunc(Number(row.local_shop_id ?? 1))),
+    name: String(row.name ?? 'My Shop'),
+    address: String(row.address ?? ''),
+    phone: String(row.phone ?? ''),
+    pan: String(row.pan ?? ''),
+    logo: typeof row.logo_url === 'string' && row.logo_url ? row.logo_url : null,
+    plan,
+    planExpiry: isoDate(row.plan_expiry ?? getNptDateOffsetString(30)),
+    isActive: row.is_active !== false,
+    language: row.language === 'en' ? 'en' : 'ne',
   };
 }
 
-function mapProductDoc(d: DocumentData, fallbackId: number, localShopId: number): ProductDTO {
-  const stock = Number(d.stock ?? 0);
-  const lowStockLimit = Number(d.lowStockLimit ?? 5);
+function mapProductRow(row: Record<string, unknown>, localShopId: number): ProductDTO {
+  const stock = Number(row.stock ?? 0);
+  const lowStockLimit = Number(row.low_stock_limit ?? 5);
+  const unit = (['piece', 'kg', 'litre', 'packet'].includes(String(row.unit))
+    ? row.unit
+    : 'piece') as ProductUnit;
   return {
-    id: typeof d.localId === 'number' ? d.localId : fallbackId,
+    id: Math.trunc(Number(row.local_id ?? 0)),
     shopId: localShopId,
-    name: String(d.name ?? ''),
-    company: String(d.company ?? ''),
-    sku: String(d.sku ?? ''),
-    photo: null,
-    costPricePaisa: Math.max(0, Math.round(Number(d.costPricePaisa ?? 0))),
-    sellPricePaisa: Math.max(0, Math.round(Number(d.sellPricePaisa ?? 0))),
+    name: String(row.name ?? ''),
+    company: String(row.company ?? ''),
+    sku: String(row.sku ?? ''),
+    photo: typeof row.photo_url === 'string' && row.photo_url ? row.photo_url : null,
+    costPricePaisa: Math.max(0, Math.round(Number(row.cost_price_paisa ?? 0))),
+    sellPricePaisa: Math.max(0, Math.round(Number(row.sell_price_paisa ?? 0))),
     stock,
     lowStockLimit,
-    unit: (['piece', 'kg', 'litre', 'packet'].includes(String(d.unit))
-      ? d.unit
-      : 'piece') as ProductUnit,
-    isActive: d.isActive !== false,
+    unit,
+    isActive: row.is_active !== false,
     isLowStock: stock <= lowStockLimit,
-    createdAt: toIsoString(d.createdAt),
-    updatedAt: toIsoString(d.updatedAt),
+    createdAt: isoTime(row.created_at),
+    updatedAt: isoTime(row.updated_at),
   };
 }
 
-function mapBillDoc(d: DocumentData, fallbackId: number, localShopId: number, items?: BillItemDTO[]): BillDTO {
-  const paidPaymentType =
-    d.paidPaymentType === 'eSewa' || d.paidPaymentType === 'Khalti' || d.paidPaymentType === 'Cash'
-      ? (d.paidPaymentType as Exclude<PaymentType, 'Udhaar'>)
+function mapBillRow(row: Record<string, unknown>, localShopId: number): BillDTO {
+  const paymentType = (['Cash', 'eSewa', 'Khalti', 'Udhaar'].includes(String(row.payment_type))
+    ? row.payment_type
+    : 'Cash') as PaymentType;
+  const recordType: BillRecordType = row.record_type === 'record' ? 'record' : 'bill';
+  const totalPaisa = Math.max(0, Math.round(Number(row.total_paisa ?? 0)));
+  const rawPaid = row.paid_paisa;
+  const paidPaisa =
+    typeof rawPaid === 'number' && Number.isFinite(rawPaid)
+      ? Math.min(totalPaisa, Math.max(0, Math.round(rawPaid)))
+      : paymentType === 'Udhaar'
+        ? 0
+        : totalPaisa;
+  const rawDue = row.due_paisa;
+  const duePaisa =
+    typeof rawDue === 'number' && Number.isFinite(rawDue)
+      ? Math.min(totalPaisa, Math.max(0, Math.round(rawDue)))
+      : Math.max(0, totalPaisa - paidPaisa);
+  const paidPaymentType: Exclude<PaymentType, 'Udhaar'> | undefined =
+    row.paid_payment_type === 'eSewa' || row.paid_payment_type === 'Khalti' || row.paid_payment_type === 'Cash'
+      ? row.paid_payment_type
       : undefined;
   return {
-    id: typeof d.localId === 'number' ? d.localId : fallbackId,
+    id: Math.trunc(Number(row.local_id ?? 0)),
     shopId: localShopId,
-    billNo: String(d.billNo ?? ''),
-    nptDate: String(d.nptDate ?? getNptDateString()),
-    customerId: null,
-    customerName: String(d.customerName ?? ''),
-    customerMobile: String(d.customerMobile ?? ''),
-    paymentType: (['Cash', 'eSewa', 'Khalti', 'Udhaar'].includes(String(d.paymentType))
-      ? d.paymentType
-      : 'Cash') as PaymentType,
-    recordType: d.recordType === 'record' ? 'record' : 'bill',
-    totalPaisa: Math.max(0, Math.round(Number(d.totalPaisa ?? 0))),
-    ...(typeof d.paidPaisa === 'number' ? { paidPaisa: Math.max(0, Math.round(d.paidPaisa)) } : {}),
-    ...(typeof d.duePaisa === 'number' ? { duePaisa: Math.max(0, Math.round(d.duePaisa)) } : {}),
+    billNo: String(row.bill_no ?? ''),
+    nptDate: isoDate(row.npt_date),
+    customerId:
+      typeof row.customer_local_id === 'number' && Number.isFinite(row.customer_local_id)
+        ? Math.trunc(row.customer_local_id)
+        : null,
+    customerName: String(row.customer_name ?? ''),
+    customerMobile: String(row.customer_mobile ?? ''),
+    paymentType,
+    recordType,
+    totalPaisa,
+    paidPaisa,
+    duePaisa,
     ...(paidPaymentType ? { paidPaymentType } : {}),
-    profitPaisa: Math.round(Number(d.profitPaisa ?? 0)),
-    createdAt: toIsoString(d.createdAt),
-    isCancelled: Boolean(d.isCancelled),
-    cancelReason: String(d.cancelReason ?? ''),
-    ...(items ? { items } : {}),
+    profitPaisa: Math.round(Number(row.profit_paisa ?? 0)),
+    createdAt: isoTime(row.created_at),
+    isCancelled: Boolean(row.is_cancelled),
+    cancelReason: String(row.cancel_reason ?? ''),
+    cancelledAt: row.cancelled_at ? isoTime(row.cancelled_at) : null,
   };
 }
 
-export function isBootstrapAdminUser(user: User | null): boolean {
+export function isBootstrapAdminUser(user: CloudAuthUser | null): boolean {
   if (!user || !user.emailVerified || !user.email) return false;
   return user.email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
 }
 
-export async function isCloudAdminUser(user: User): Promise<boolean> {
+export async function isCloudAdminUser(user: CloudAuthUser): Promise<boolean> {
   if (isBootstrapAdminUser(user)) return true;
-  if (!isAuthorizedFirebaseUser(user)) return false;
-  try {
-    const snap = await getDoc(doc(db, 'admins', user.uid));
-    return snap.exists();
-  } catch {
-    return false;
-  }
+  const { data } = await supabase
+    .from('admins')
+    .select('uid')
+    .eq('uid', user.uid)
+    .maybeSingle();
+  return Boolean(data?.uid);
 }
 
-export async function ensureCloudAdminRecord(user: User): Promise<void> {
-  if (!user.emailVerified) return;
-  const adminPath = `admins/${user.uid}`;
-  try {
-    const ref = doc(db, 'admins', user.uid);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      await setDoc(ref, {
-        uid: user.uid,
-        email: clip(user.email || BOOTSTRAP_ADMIN_EMAIL, 160).toLowerCase(),
-        createdAt: serverTimestamp(),
-      });
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, adminPath);
-  }
+export async function ensureCloudAdminRecord(user: CloudAuthUser): Promise<void> {
+  if (!user.emailVerified || !user.email) return;
+  const { error } = await supabase.from('admins').upsert(
+    {
+      uid: user.uid,
+      email: clip(user.email, 160).toLowerCase(),
+    },
+    { onConflict: 'uid' }
+  );
+  if (error) throw new Error(error.message);
 }
 
-async function ensureUserDocs(user: User, role: 'admin' | 'owner', activeShopDocId?: string) {
-  const userPath = `users/${user.uid}`;
-  try {
-    const userRef = doc(db, 'users', user.uid);
-    const snap = await getDoc(userRef);
-    const displayName = clip(user.displayName || user.email || 'User', 120) || 'User';
-    if (!snap.exists()) {
-      await setDoc(userRef, {
-        uid: user.uid,
-        displayName,
-        role,
-        ...(activeShopDocId ? { activeShopId: clip(activeShopDocId, 128) } : {}),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(
-        userRef,
-        {
-          displayName,
-          ...(activeShopDocId ? { activeShopId: clip(activeShopDocId, 128) } : {}),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, userPath);
-  }
+async function ensureProfileRow(
+  user: CloudAuthUser,
+  role: 'admin' | 'owner',
+  activeShopId?: string,
+  mobileOverride?: string,
+  displayNameOverride?: string
+): Promise<void> {
+  const email = clip(user.email ?? '', 160).toLowerCase();
+  const aliasMobile = authEmailToMobile(email);
+  const mobile = clip(mobileOverride || aliasMobile, 32);
+  const displayName =
+    clip(displayNameOverride || user.displayName || (aliasMobile ? `Shop ${aliasMobile}` : email) || 'Shopkeeper', 120) ||
+    'Shopkeeper';
 
-  const privPath = `users/${user.uid}/private/info`;
-  try {
-    const privRef = doc(db, 'users', user.uid, 'private', 'info');
-    const privSnap = await getDoc(privRef);
-    const mobileAlias = authEmailToMobile(user.email);
-    const email = mobileAlias ? '' : clip(user.email || '', 160).toLowerCase();
-    const mobileVal = mobileAlias || (role === 'admin' ? SUPER_ADMIN_MOBILE_ID : '');
-    if (!privSnap.exists()) {
-      await setDoc(privRef, {
-        uid: user.uid,
-        email,
-        mobile: mobileVal,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(
-        privRef,
-        {
-          email,
-          ...(mobileVal ? { mobile: mobileVal } : {}),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
+  const { data: existing } = await supabase
+    .from('profiles')
+    .select('uid, role')
+    .eq('uid', user.uid)
+    .maybeSingle();
+
+  if (!existing) {
+    const { error } = await supabase.from('profiles').insert({
+      uid: user.uid,
+      display_name: displayName,
+      email,
+      mobile,
+      role,
+      ...(activeShopId ? { active_shop_id: activeShopId } : {}),
+    });
+    if (error && !error.message.toLowerCase().includes('duplicate')) {
+      throw new Error(error.message);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, privPath);
+  } else {
+    const patch: Record<string, unknown> = {
+      display_name: displayName,
+      email,
+    };
+    if (mobile) patch.mobile = mobile;
+    if (activeShopId) patch.active_shop_id = activeShopId;
+    if (role === 'admin' && existing.role !== 'admin') {
+      // Only bootstrap/existing admins can satisfy RLS for role='admin'
+      patch.role = 'admin';
+    }
+    const { error } = await supabase.from('profiles').update(patch).eq('uid', user.uid);
+    if (error) throw new Error(error.message);
   }
 }
 
@@ -275,33 +249,33 @@ export interface ResolvedCloudSession {
 }
 
 export async function resolveCloudSession(
-  firebaseUser: User,
+  cloudUser: CloudAuthUser,
   options?: { preferMode?: 'shop' | 'admin'; shopNameHint?: string; ownerNameHint?: string }
 ): Promise<ResolvedCloudSession> {
-  if (!isAuthorizedFirebaseUser(firebaseUser)) {
+  if (!isAuthorizedCloudUser(cloudUser)) {
     throw new Error('Please sign in with a verified Google account or a 10-digit Mobile + Password login.');
   }
 
-  const isMobileLogin = isMobileAuthFirebaseUser(firebaseUser);
-  const mobileFromAlias = authEmailToMobile(firebaseUser.email);
+  const isMobileLogin = isMobileAuthUser(cloudUser);
+  const mobileFromAlias = authEmailToMobile(cloudUser.email);
 
-  const isAdmin = await isCloudAdminUser(firebaseUser);
+  const isAdmin = await isCloudAdminUser(cloudUser);
   if (isAdmin && options?.preferMode !== 'shop') {
-    if (firebaseUser.emailVerified) {
-      await ensureCloudAdminRecord(firebaseUser);
+    if (cloudUser.emailVerified) {
+      await ensureCloudAdminRecord(cloudUser).catch(() => {});
     }
-    await ensureUserDocs(firebaseUser, 'admin');
+    await ensureProfileRow(cloudUser, 'admin');
     return {
       user: {
         id: 1,
         shopId: null,
-        name: clip(firebaseUser.displayName || 'Raaz (Super Admin)', 120) || 'Raaz (Super Admin)',
+        name: clip(cloudUser.displayName || 'Raaz (Super Admin)', 120) || 'Raaz (Super Admin)',
         mobile: mobileFromAlias || SUPER_ADMIN_MOBILE_ID,
         role: 'admin',
       },
       shop: null,
       shopDocId: null,
-      ownerUid: firebaseUser.uid,
+      ownerUid: cloudUser.uid,
     };
   }
 
@@ -312,290 +286,250 @@ export async function resolveCloudSession(
       );
     }
     throw new Error(
-      `This Google account (${firebaseUser.email || 'unknown'}) is not authorized for Super Admin. Use ${BOOTSTRAP_ADMIN_EMAIL}.`
+      `This Google account (${cloudUser.email || 'unknown'}) is not authorized for Super Admin. Use ${BOOTSTRAP_ADMIN_EMAIL}.`
     );
   }
 
-  // Shopkeeper login: find owned shop first
-  const uid = firebaseUser.uid;
-  const emailLower = firebaseUser.emailVerified ? (firebaseUser.email || '').trim().toLowerCase() : '';
-  let shopDocId: string | null = null;
-  let shopData: DocumentData | null = null;
+  const uid = cloudUser.uid;
+  const email = clip(cloudUser.email || '', 160).toLowerCase();
 
-  try {
-    const ownedSnap = await getDocs(
-      query(collection(db, 'shops'), where('ownerUid', '==', uid), limit(1))
-    );
-    if (!ownedSnap.empty) {
-      shopDocId = ownedSnap.docs[0].id;
-      shopData = ownedSnap.docs[0].data();
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'shops');
-  }
+  // Look up existing shop owned by this user
+  const { data: ownedShops, error: ownedErr } = await supabase
+    .from('shops')
+    .select('*')
+    .eq('owner_uid', uid)
+    .order('created_at', { ascending: true })
+    .limit(1);
+  if (ownedErr) throw new Error(ownedErr.message);
 
-  // Check if Super Admin pre-created an unclaimed shop for this VERIFIED Google email
-  if (!shopDocId && firebaseUser.emailVerified && emailLower) {
-    try {
-      const unclaimedSnap = await getDocs(
-        query(
-          collection(db, 'shops'),
-          where('ownerEmail', '==', emailLower),
-          where('claimed', '==', false),
-          limit(1)
-        )
-      );
-      if (!unclaimedSnap.empty) {
-        const candidate = unclaimedSnap.docs[0];
-        shopDocId = candidate.id;
-        await updateDoc(doc(db, 'shops', shopDocId), {
-          ownerUid: uid,
-          claimed: true,
-          updatedAt: serverTimestamp(),
-        });
-        shopData = { ...candidate.data(), ownerUid: uid, claimed: true };
+  let shopRow = (ownedShops?.[0] as Record<string, unknown> | undefined) ?? null;
+
+  // Claim a pre-created shop matching this Google email (if not yet owned)
+  if (!shopRow && email && !isMobileLogin && cloudUser.emailVerified) {
+    const { data: preCreated } = await supabase
+      .from('shops')
+      .select('*')
+      .eq('owner_email', email)
+      .eq('claimed', false)
+      .limit(1);
+    if (preCreated && preCreated[0]) {
+      const candidate = preCreated[0] as Record<string, unknown>;
+      const { data: updatedShop, error: claimErr } = await supabase
+        .from('shops')
+        .update({ owner_uid: uid, claimed: true })
+        .eq('id', candidate.id)
+        .select('*')
+        .single();
+      if (!claimErr && updatedShop) {
+        shopRow = updatedShop as Record<string, unknown>;
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `shops/${shopDocId ?? 'claim'}`);
     }
   }
 
-  // First-time shopkeeper: auto-provision a clean 7-day Demo workspace in Firestore
-  if (!shopDocId || !shopData) {
+  // Create a fresh shop for first-time sign-ups
+  if (!shopRow) {
     const localShopId = makeNumericId();
-    shopDocId = safeId('shop', `${uid.slice(0, 24)}_${localShopId}`);
-    const fallbackName = options?.ownerNameHint?.trim() || firebaseUser.displayName || mobileFromAlias || 'My Shop';
-    const displayName = clip(fallbackName, 120) || 'My Shop';
-    const shopName = clip(options?.shopNameHint?.trim() || `${displayName}'s Shop`, 160);
-    const newShop = {
-      ownerUid: uid,
-      localShopId,
-      name: shopName,
-      address: '',
-      phone: mobileFromAlias,
-      pan: '',
-      plan: 'Demo' as ShopPlan,
-      planExpiry: getNptDateOffsetString(7),
-      isActive: true,
-      language: 'ne' as Language,
-      ownerName: displayName,
-      ownerMobile: mobileFromAlias,
-      ownerEmail: emailLower,
-      claimed: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    try {
-      await setDoc(doc(db, 'shops', shopDocId), newShop);
-      shopData = newShop;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `shops/${shopDocId}`);
-    }
+    const defaultName =
+      clip(options?.shopNameHint, 160) ||
+      (isMobileLogin && mobileFromAlias
+        ? `${mobileFromAlias} Shop`
+        : cloudUser.displayName
+          ? `${cloudUser.displayName}'s Shop`
+          : 'My Shop');
+    const defaultOwnerName =
+      clip(options?.ownerNameHint, 120) ||
+      clip(cloudUser.displayName || mobileFromAlias || 'Shop Owner', 120);
+
+    const { data: created, error: createErr } = await supabase
+      .from('shops')
+      .insert({
+        owner_uid: uid,
+        local_shop_id: localShopId,
+        name: defaultName,
+        address: '',
+        phone: mobileFromAlias,
+        pan: '',
+        plan: 'Demo',
+        plan_expiry: getNptDateOffsetString(30),
+        is_active: true,
+        language: 'ne',
+        owner_name: defaultOwnerName,
+        owner_mobile: mobileFromAlias,
+        owner_email: isMobileLogin ? '' : email,
+        claimed: true,
+      })
+      .select('*')
+      .single();
+    if (createErr) throw new Error(createErr.message);
+    shopRow = created as Record<string, unknown>;
   }
 
-  await ensureUserDocs(firebaseUser, 'owner', shopDocId);
-  const shop = mapShopDoc(shopDocId, shopData);
+  const shopDocId = String(shopRow.id);
+  const mappedShop = mapShopRow(shopRow);
 
+  await ensureProfileRow(
+    cloudUser,
+    'owner',
+    shopDocId,
+    String(shopRow.owner_mobile ?? mobileFromAlias),
+    String(shopRow.owner_name ?? cloudUser.displayName ?? '')
+  );
+
+  const today = getNptDateString();
+  const isExpired = isShopPlanExpired(mappedShop.planExpiry, today);
   let blockedReason: string | undefined;
-  if (!shop.isActive) {
-    blockedReason = 'Your shop has been paused by the Super Admin. Please contact support.';
-  } else if (isShopPlanExpired(shop.planExpiry, getNptDateString())) {
-    blockedReason = `Your ${shop.plan} plan expired on ${shop.planExpiry}. Please contact support to renew.`;
+  if (!mappedShop.isActive) {
+    blockedReason = 'Your shop account has been deactivated. Please contact support.';
+  } else if (isExpired) {
+    blockedReason = `Your ${mappedShop.plan} plan expired on ${mappedShop.planExpiry}. Please contact support to renew.`;
   }
 
   return {
     user: {
-      id: shop.id,
-      shopId: shop.id,
-      name: clip(String(shopData.ownerName || firebaseUser.displayName || 'Shop Owner'), 120),
-      mobile: String(shopData.ownerMobile || mobileFromAlias || ''),
+      id: Math.max(1, mappedShop.id),
+      shopId: mappedShop.id,
+      name: String(shopRow.owner_name ?? cloudUser.displayName ?? 'Shop Owner'),
+      mobile: String(shopRow.owner_mobile ?? mobileFromAlias),
       role: 'owner',
     },
-    shop,
+    shop: mappedShop,
     shopDocId,
     ownerUid: uid,
     blockedReason,
   };
 }
 
-// ==================== SHOPKEEPER FIRESTORE SYNC ====================
-
 export async function fetchCloudBillItems(params: {
   shopDocId: string;
   ownerUid: string;
-  billLocalId: number;
+  billLocalId?: number;
+  billNo?: string;
   isAdmin?: boolean;
 }): Promise<BillItemDTO[]> {
-  const { shopDocId, ownerUid, billLocalId, isAdmin } = params;
-  const scopeFilter = isAdmin ? [] : [where('ownerUid', '==', ownerUid)];
-  const bSnap = await getDocs(
-    query(
-      collection(db, 'shops', shopDocId, 'bills'),
-      ...scopeFilter,
-      where('localId', '==', billLocalId),
-      limit(1)
-    )
-  );
-  if (bSnap.empty) return [];
-  const itSnap = await getDocs(
-    query(collection(db, 'shops', shopDocId, 'bills', bSnap.docs[0].id, 'items'), ...scopeFilter, limit(50))
-  );
-  return itSnap.docs.map((itDoc, j) => {
-    const it = itDoc.data();
-    return {
-      id: j + 1,
-      productId: Number(it.productId ?? 0),
-      productName: String(it.productName ?? 'Item'),
-      unit: String(it.unit ?? 'piece'),
-      qty: Number(it.qty ?? 1),
-      ratePaisa: Number(it.ratePaisa ?? 0),
-      costRatePaisa: Number(it.costRatePaisa ?? 0),
-      amountPaisa: Number(it.amountPaisa ?? 0),
-      profitPaisa: Number(it.profitPaisa ?? 0),
-    };
-  });
+  const { shopDocId, billLocalId, billNo } = params;
+  const billQuery =
+    typeof billLocalId === 'number' && Number.isFinite(billLocalId) && billLocalId > 0
+      ? supabase.from('bills').select('id').eq('shop_id', shopDocId).eq('local_id', billLocalId).maybeSingle()
+      : billNo
+        ? supabase.from('bills').select('id').eq('shop_id', shopDocId).eq('bill_no', billNo).maybeSingle()
+        : null;
+  if (!billQuery) return [];
+  const { data: bill } = await billQuery;
+  if (!bill?.id) return [];
+
+  const { data: items, error } = await supabase
+    .from('bill_items')
+    .select('*')
+    .eq('bill_id', bill.id)
+    .order('created_at', { ascending: true });
+  if (error || !items) return [];
+
+  return items.map((d, idx) => ({
+    id: idx + 1,
+    productId: Math.trunc(Number(d.product_local_id ?? 0)),
+    productName: String(d.product_name ?? ''),
+    unit: String(d.unit ?? 'piece'),
+    qty: Number(d.qty ?? 0),
+    ratePaisa: Math.round(Number(d.rate_paisa ?? 0)),
+    costRatePaisa: Math.round(Number(d.cost_rate_paisa ?? 0)),
+    amountPaisa: Math.round(Number(d.amount_paisa ?? 0)),
+    profitPaisa: Math.round(Number(d.profit_paisa ?? 0)),
+  }));
 }
 
 export async function pullCloudShopSnapshot(params: {
   shopDocId: string;
   ownerUid: string;
   localShopId: number;
-  isAdmin?: boolean;
   existingBills?: BillDTO[];
+  isAdmin?: boolean;
 }): Promise<{ shop: ShopDTO; snapshot: ShopOfflineSnapshot }> {
-  const { shopDocId, ownerUid, localShopId, isAdmin, existingBills } = params;
-  const nowIso = new Date().toISOString();
+  const { shopDocId, localShopId } = params;
 
-  const scopeFilter = isAdmin ? [] : [where('ownerUid', '==', ownerUid)];
+  const [shopRes, prodRes, billRes, custRes, entryRes] = await Promise.all([
+    supabase.from('shops').select('*').eq('id', shopDocId).single(),
+    supabase
+      .from('products')
+      .select('*')
+      .eq('shop_id', shopDocId)
+      .order('created_at', { ascending: true })
+      .limit(500),
+    supabase
+      .from('bills')
+      .select('*, bill_items(*)')
+      .eq('shop_id', shopDocId)
+      .order('created_at', { ascending: false })
+      .limit(500),
+    supabase
+      .from('customers')
+      .select('*')
+      .eq('shop_id', shopDocId)
+      .order('created_at', { ascending: true })
+      .limit(500),
+    supabase
+      .from('udhaar_entries')
+      .select('*')
+      .eq('shop_id', shopDocId)
+      .order('created_at', { ascending: false })
+      .limit(1000),
+  ]);
 
-  let shopSnap, prodDocs, billDocs, custDocs, entryDocs;
-  try {
-    [shopSnap, prodDocs, billDocs, custDocs, entryDocs] = await Promise.all([
-      getDoc(doc(db, 'shops', shopDocId)),
-      getDocs(query(collection(db, 'shops', shopDocId, 'products'), ...scopeFilter, limit(250))),
-      getDocs(query(collection(db, 'shops', shopDocId, 'bills'), ...scopeFilter, limit(150))),
-      getDocs(query(collection(db, 'shops', shopDocId, 'customers'), ...scopeFilter, limit(250))),
-      getDocs(query(collection(db, 'shops', shopDocId, 'udhaarEntries'), ...scopeFilter, limit(300))),
-    ]);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, `shops/${shopDocId}/*`);
-  }
+  if (shopRes.error) throw new Error(shopRes.error.message);
+  if (prodRes.error) throw new Error(prodRes.error.message);
+  if (billRes.error) throw new Error(billRes.error.message);
+  if (custRes.error) throw new Error(custRes.error.message);
+  if (entryRes.error) throw new Error(entryRes.error.message);
 
-  const shop = shopSnap.exists() ? mapShopDoc(shopDocId, shopSnap.data()) : {
-    id: localShopId,
-    name: 'My Shop',
-    address: '',
-    phone: '',
-    pan: '',
-    logo: null,
-    plan: 'Demo' as ShopPlan,
-    planExpiry: getNptDateOffsetString(30),
-    isActive: true,
-    language: 'ne' as Language,
-  };
-
-  const products: ProductDTO[] = prodDocs.docs
-    .map((d, i) => mapProductDoc(d.data(), i + 1, shop.id))
-    .filter((p) => p.isActive)
-    .sort((a, b) => a.name.localeCompare(b.name));
-
-  // Build cache map of already-loaded bill items to avoid N+1 Firestore reads on every sync
-  const cachedItemsByBillNo = new Map<string, BillItemDTO[]>();
-  const cachedItemsById = new Map<number, BillItemDTO[]>();
-  if (existingBills) {
-    for (const eb of existingBills) {
-      if (eb.items && eb.items.length > 0) {
-        if (eb.billNo) cachedItemsByBillNo.set(eb.billNo, eb.items);
-        if (eb.id > 0) cachedItemsById.set(eb.id, eb.items);
-      }
-    }
-  }
-
-  // Sort bill docs newest-first before deciding which uncached recent bills to hydrate
-  const sortedBillDocs = [...billDocs.docs].sort((a, b) => {
-    const aIso = toIsoString(a.data().createdAt);
-    const bIso = toIsoString(b.data().createdAt);
-    return aIso < bIso ? 1 : aIso > bIso ? -1 : 0;
-  });
-
-  // Only fetch items subcollection for up to 15 newest bills that are missing cached items
-  let fetchBudget = 15;
-  const billsWithItems: BillDTO[] = await Promise.all(
-    sortedBillDocs.map(async (bDoc, i) => {
-      const bd = bDoc.data();
-      const billNo = String(bd.billNo ?? '');
-      const localId = typeof bd.localId === 'number' ? bd.localId : i + 1;
-      const cached =
-        (billNo && cachedItemsByBillNo.get(billNo)) ||
-        cachedItemsById.get(localId);
-
-      if (cached && cached.length > 0) {
-        return mapBillDoc(bd, i + 1, shop.id, cached);
-      }
-
-      if (fetchBudget <= 0) {
-        return mapBillDoc(bd, i + 1, shop.id, []);
-      }
-      fetchBudget -= 1;
-
-      let items: BillItemDTO[] = [];
-      try {
-        const itSnap = await getDocs(
-          query(collection(db, 'shops', shopDocId, 'bills', bDoc.id, 'items'), ...scopeFilter, limit(50))
-        );
-        items = itSnap.docs.map((itDoc, j) => {
-          const it = itDoc.data();
-          return {
-            id: j + 1,
-            productId: Number(it.productId ?? 0),
-            productName: String(it.productName ?? 'Item'),
-            unit: String(it.unit ?? 'piece'),
-            qty: Number(it.qty ?? 1),
-            ratePaisa: Number(it.ratePaisa ?? 0),
-            costRatePaisa: Number(it.costRatePaisa ?? 0),
-            amountPaisa: Number(it.amountPaisa ?? 0),
-            profitPaisa: Number(it.profitPaisa ?? 0),
-          };
-        });
-      } catch {
-        items = [];
-      }
-      return mapBillDoc(bd, i + 1, shop.id, items);
-    })
+  const shop = mapShopRow(shopRes.data as Record<string, unknown>);
+  const products = (prodRes.data ?? []).map((row) =>
+    mapProductRow(row as Record<string, unknown>, localShopId)
   );
-  billsWithItems.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : b.id - a.id));
+  const customers: LocalCustomerRecord[] = (custRes.data ?? []).map((row) => ({
+    id: Math.trunc(Number(row.local_id ?? 0)),
+    shopId: localShopId,
+    name: String(row.name ?? ''),
+    mobile: String(row.mobile ?? ''),
+    createdAt: isoTime(row.created_at),
+  }));
 
-  const customers: LocalCustomerRecord[] = custDocs.docs.map((d, i) => {
-    const cd = d.data();
-    return {
-      id: typeof cd.localId === 'number' ? cd.localId : i + 1,
-      shopId: shop.id,
-      name: String(cd.name ?? ''),
-      mobile: String(cd.mobile ?? ''),
-      createdAt: toIsoString(cd.createdAt),
-    };
+  const bills: BillDTO[] = (billRes.data ?? []).map((row) => {
+    const billObj = mapBillRow(row as Record<string, unknown>, localShopId);
+    const rawItems = Array.isArray(row.bill_items)
+      ? (row.bill_items as Array<Record<string, unknown>>)
+      : [];
+    const items: BillItemDTO[] = rawItems.map((it, idx) => ({
+      id: idx + 1,
+      productId: Math.trunc(Number(it.product_local_id ?? 0)),
+      productName: String(it.product_name ?? ''),
+      unit: String(it.unit ?? 'piece'),
+      qty: Number(it.qty ?? 0),
+      ratePaisa: Math.round(Number(it.rate_paisa ?? 0)),
+      costRatePaisa: Math.round(Number(it.cost_rate_paisa ?? 0)),
+      amountPaisa: Math.round(Number(it.amount_paisa ?? 0)),
+      profitPaisa: Math.round(Number(it.profit_paisa ?? 0)),
+    }));
+    return { ...billObj, items };
   });
 
-  const udhaarEntries: LocalUdhaarEntryRecord[] = entryDocs.docs
-    .map((d, i) => {
-      const ed = d.data();
-      return {
-        id: typeof ed.localId === 'number' ? ed.localId : i + 1,
-        shopId: shop.id,
-        customerId: Number(ed.customerId ?? 0),
-        billId: typeof ed.billId === 'number' ? ed.billId : null,
-        billNo: ed.billNo ? String(ed.billNo) : null,
-        type: (ed.type === 'jama' ? 'jama' : 'liya') as 'liya' | 'jama',
-        amountPaisa: Number(ed.amountPaisa ?? 0),
-        paymentType: (['Cash', 'eSewa', 'Khalti', 'Udhaar'].includes(String(ed.paymentType))
-          ? ed.paymentType
-          : 'Udhaar') as PaymentType,
-        note: String(ed.note ?? ''),
-        nptDate: String(ed.nptDate ?? getNptDateString()),
-        createdAt: toIsoString(ed.createdAt),
-      };
-    })
-    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : b.id - a.id));
+  const udhaarEntries: LocalUdhaarEntryRecord[] = (entryRes.data ?? []).map((row) => ({
+    id: Math.trunc(Number(row.local_id ?? 0)),
+    shopId: localShopId,
+    customerId: Math.trunc(Number(row.customer_local_id ?? 0)),
+    billId:
+      typeof row.bill_local_id === 'number' && Number.isFinite(row.bill_local_id)
+        ? Math.trunc(row.bill_local_id)
+        : null,
+    billNo: row.bill_no ? String(row.bill_no) : null,
+    type: row.type === 'jama' ? 'jama' : 'liya',
+    amountPaisa: Math.round(Number(row.amount_paisa ?? 0)),
+    paymentType: (['Cash', 'eSewa', 'Khalti', 'Udhaar'].includes(String(row.payment_type))
+      ? row.payment_type
+      : 'Cash') as PaymentType,
+    note: String(row.note ?? ''),
+    nptDate: isoDate(row.npt_date),
+    createdAt: isoTime(row.created_at),
+    clientUuid: row.client_uuid ? String(row.client_uuid) : undefined,
+  }));
 
   return {
     shop,
@@ -603,8 +537,8 @@ export async function pullCloudShopSnapshot(params: {
       products,
       customers,
       udhaarEntries,
-      bills: billsWithItems,
-      lastSyncedAt: nowIso,
+      bills,
+      lastSyncedAt: new Date().toISOString(),
     },
   };
 }
@@ -619,7 +553,6 @@ export async function pushCloudSyncOperations(params: {
   const { shopDocId, ownerUid, currentSnapshot } = params;
   const results: SyncPushResultDTO[] = [];
 
-  // Track mapping from temp negative product ID / clientUuid -> final positive localId
   const prodIdByUuid = new Map<string, number>();
   const prodMap = new Map<number, ProductDTO>();
   for (const p of currentSnapshot.products) {
@@ -642,7 +575,6 @@ export async function pushCloudSyncOperations(params: {
         const sku = clip(requestedSku || generateProductSku(name, company, existingSkus), 64);
 
         const rawTempId = typeof payload.tempLocalId === 'number' ? payload.tempLocalId : null;
-        const serverId = makeNumericId();
         const costPricePaisa = rupeesToPaisa(Number(payload.costPrice ?? 0));
         const sellPricePaisa = rupeesToPaisa(Number(payload.sellPrice ?? 0));
         const stock = Math.max(0, Number(payload.stock ?? 0));
@@ -650,26 +582,39 @@ export async function pushCloudSyncOperations(params: {
         const unit = (['piece', 'kg', 'litre', 'packet'].includes(String(payload.unit))
           ? payload.unit
           : 'piece') as ProductUnit;
+        const serverId = makeNumericId();
 
-        const docId = safeId('prod', op.clientUuid);
-        await setDoc(doc(db, 'shops', shopDocId, 'products', docId), {
-          ownerUid,
-          localId: serverId,
-          name,
-          company,
-          sku,
-          costPricePaisa,
-          sellPricePaisa,
-          stock,
-          lowStockLimit,
-          unit,
-          isActive: true,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        // Idempotent upsert by client_uuid
+        const { data: existing } = await supabase
+          .from('products')
+          .select('local_id')
+          .eq('client_uuid', op.clientUuid)
+          .maybeSingle();
+
+        let finalLocalId = serverId;
+        if (existing?.local_id) {
+          finalLocalId = Math.trunc(Number(existing.local_id));
+        } else {
+          const { error } = await supabase.from('products').insert({
+            shop_id: shopDocId,
+            owner_uid: ownerUid,
+            local_id: serverId,
+            client_uuid: op.clientUuid,
+            name,
+            company,
+            sku,
+            cost_price_paisa: costPricePaisa,
+            sell_price_paisa: sellPricePaisa,
+            stock,
+            low_stock_limit: lowStockLimit,
+            unit,
+            is_active: true,
+          });
+          if (error) throw new Error(error.message);
+        }
 
         const newProd: ProductDTO = {
-          id: serverId,
+          id: finalLocalId,
           shopId: params.localShopId,
           name,
           company,
@@ -685,10 +630,15 @@ export async function pushCloudSyncOperations(params: {
           createdAt: op.createdAt,
           updatedAt: op.createdAt,
         };
-        prodMap.set(serverId, newProd);
+        prodMap.set(finalLocalId, newProd);
         if (rawTempId !== null) prodMap.set(rawTempId, newProd);
-        prodIdByUuid.set(op.clientUuid, serverId);
-        results.push({ clientUuid: op.clientUuid, opType: op.opType, status: 'synced', serverId });
+        prodIdByUuid.set(op.clientUuid, finalLocalId);
+        results.push({
+          clientUuid: op.clientUuid,
+          opType: op.opType,
+          status: existing ? 'already_synced' : 'synced',
+          serverId: finalLocalId,
+        });
       } else if (op.opType === 'purchase_create') {
         const payload = op.payload;
         const refUuid = typeof payload.productClientUuid === 'string' ? payload.productClientUuid : '';
@@ -696,27 +646,67 @@ export async function pushCloudSyncOperations(params: {
         const qty = Number(payload.qty ?? 0);
         if (!Number.isFinite(qty) || qty <= 0) throw new Error('Invalid purchase qty.');
         const costPricePaisa = rupeesToPaisa(Number(payload.costPrice ?? 0));
+        const supplierName = clip(String(payload.supplierName ?? ''), 160);
 
-        const qSnap = await getDocs(
-          query(
-            collection(db, 'shops', shopDocId, 'products'),
-            where('ownerUid', '==', ownerUid),
-            where('localId', '==', targetLocalId),
-            limit(1)
-          )
-        );
-        if (!qSnap.empty) {
-          const pDoc = qSnap.docs[0];
-          const nextStock = Number((Number(pDoc.data().stock ?? 0) + qty).toFixed(3));
-          await updateDoc(pDoc.ref, {
-            stock: nextStock,
-            costPricePaisa,
-            updatedAt: serverTimestamp(),
-          });
+        const { data: existingPurchase } = await supabase
+          .from('purchases')
+          .select('id')
+          .eq('client_uuid', op.clientUuid)
+          .maybeSingle();
+
+        if (existingPurchase?.id) {
+          results.push({ clientUuid: op.clientUuid, opType: op.opType, status: 'already_synced' });
+          continue;
         }
+
+        const { data: prodRow } = await supabase
+          .from('products')
+          .select('id, stock')
+          .eq('shop_id', shopDocId)
+          .eq('local_id', targetLocalId)
+          .maybeSingle();
+
+        if (prodRow?.id) {
+          const nextStock = Number((Number(prodRow.stock ?? 0) + qty).toFixed(3));
+          const { error: uErr } = await supabase
+            .from('products')
+            .update({ stock: nextStock, cost_price_paisa: costPricePaisa })
+            .eq('id', prodRow.id);
+          if (uErr) throw new Error(uErr.message);
+        }
+
+        await supabase.from('purchases').insert({
+          shop_id: shopDocId,
+          owner_uid: ownerUid,
+          product_local_id: Math.trunc(targetLocalId),
+          client_uuid: op.clientUuid,
+          supplier_name: supplierName,
+          qty,
+          cost_price_paisa: costPricePaisa,
+          total_cost_paisa: Math.max(0, Math.round(costPricePaisa * qty)),
+          npt_date: op.nptDate,
+        });
+
         results.push({ clientUuid: op.clientUuid, opType: op.opType, status: 'synced' });
       } else if (op.opType === 'bill_create') {
         const payload = op.payload;
+        const { data: existingBill } = await supabase
+          .from('bills')
+          .select('local_id, bill_no')
+          .eq('client_uuid', op.clientUuid)
+          .maybeSingle();
+
+        if (existingBill?.local_id) {
+          results.push({
+            clientUuid: op.clientUuid,
+            opType: op.opType,
+            status: 'already_synced',
+            serverId: Math.trunc(Number(existingBill.local_id)),
+            billNo: String(existingBill.bill_no),
+          });
+          continue;
+        }
+
         const paymentType = (['Cash', 'eSewa', 'Khalti', 'Udhaar'].includes(String(payload.paymentType))
           ? payload.paymentType
           : 'Cash') as PaymentType;
@@ -731,46 +721,40 @@ export async function pushCloudSyncOperations(params: {
         const rawItems = Array.isArray(payload.items) ? (payload.items as Array<Record<string, unknown>>) : [];
         if (rawItems.length === 0) throw new Error('Bill must have at least one item.');
 
-        const billId = safeId('bill', op.clientUuid);
         const localBillId = makeNumericId();
         const billNo = `${op.nptDate.replace(/-/g, '')}-${String(localBillId).slice(-4)}`;
 
-        const batch = writeBatch(db);
-        const billRef = doc(db, 'shops', shopDocId, 'bills', billId);
         let totalPaisa = 0;
         let profitPaisa = 0;
-        const itemDocs: Array<{ id: string; data: Record<string, unknown> }> = [];
+        const itemRows: Array<Record<string, unknown>> = [];
+        const stockUpdates: Array<{ id: string; nextStock: number }> = [];
 
-        for (let idx = 0; idx < rawItems.length; idx++) {
-          const rawIt = rawItems[idx];
+        for (const rawIt of rawItems) {
           const refUuid = typeof rawIt.productClientUuid === 'string' ? rawIt.productClientUuid : '';
           const resolvedProdId = (refUuid && prodIdByUuid.get(refUuid)) || Number(rawIt.productId ?? 0);
           const qty = Number(rawIt.qty ?? 1);
           const cachedProd = prodMap.get(resolvedProdId);
 
-          // Query Firestore product doc to read authoritative stock/price and decrement atomically
-          const pSnap = await getDocs(
-            query(
-              collection(db, 'shops', shopDocId, 'products'),
-              where('ownerUid', '==', ownerUid),
-              where('localId', '==', resolvedProdId),
-              limit(1)
-            )
-          );
-          const pDoc = !pSnap.empty ? pSnap.docs[0] : null;
-          const pName = clip(String(pDoc?.data().name ?? cachedProd?.name ?? 'Item'), 160);
+          const { data: pRow } = await supabase
+            .from('products')
+            .select('id, name, unit, cost_price_paisa, sell_price_paisa, stock')
+            .eq('shop_id', shopDocId)
+            .eq('local_id', resolvedProdId)
+            .maybeSingle();
+
+          const pName = clip(String(pRow?.name ?? cachedProd?.name ?? 'Item'), 160);
           const unit = (['piece', 'kg', 'litre', 'packet'].includes(
-            String(pDoc?.data().unit ?? cachedProd?.unit ?? 'piece')
+            String(pRow?.unit ?? cachedProd?.unit ?? 'piece')
           )
-            ? String(pDoc?.data().unit ?? cachedProd?.unit ?? 'piece')
+            ? String(pRow?.unit ?? cachedProd?.unit ?? 'piece')
             : 'piece') as ProductUnit;
           const costRatePaisa = Math.max(
             0,
-            Math.round(Number(pDoc?.data().costPricePaisa ?? cachedProd?.costPricePaisa ?? 0))
+            Math.round(Number(pRow?.cost_price_paisa ?? cachedProd?.costPricePaisa ?? 0))
           );
           const sellRateDefault = Math.max(
             0,
-            Math.round(Number(pDoc?.data().sellPricePaisa ?? cachedProd?.sellPricePaisa ?? 0))
+            Math.round(Number(pRow?.sell_price_paisa ?? cachedProd?.sellPricePaisa ?? 0))
           );
           const ratePaisa =
             typeof rawIt.ratePaisa === 'number' && Number.isInteger(rawIt.ratePaisa) && rawIt.ratePaisa >= 0
@@ -782,28 +766,24 @@ export async function pushCloudSyncOperations(params: {
           totalPaisa += amountPaisa;
           profitPaisa += lineProfitPaisa;
 
-          if (pDoc) {
-            const nextStock = Math.max(0, Number((Number(pDoc.data().stock ?? 0) - qty).toFixed(3)));
-            batch.update(pDoc.ref, {
-              stock: nextStock,
-              updatedAt: serverTimestamp(),
+          if (pRow?.id) {
+            stockUpdates.push({
+              id: String(pRow.id),
+              nextStock: Math.max(0, Number((Number(pRow.stock ?? 0) - qty).toFixed(3))),
             });
           }
 
-          itemDocs.push({
-            id: `item_${idx + 1}`,
-            data: {
-              ownerUid,
-              productId: Math.trunc(resolvedProdId),
-              productName: pName,
-              unit,
-              qty,
-              ratePaisa,
-              costRatePaisa,
-              amountPaisa,
-              profitPaisa: lineProfitPaisa,
-              createdAt: serverTimestamp(),
-            },
+          itemRows.push({
+            shop_id: shopDocId,
+            owner_uid: ownerUid,
+            product_local_id: Math.trunc(resolvedProdId),
+            product_name: pName,
+            unit,
+            qty,
+            rate_paisa: ratePaisa,
+            cost_rate_paisa: costRatePaisa,
+            amount_paisa: amountPaisa,
+            profit_paisa: lineProfitPaisa,
           });
         }
 
@@ -824,63 +804,30 @@ export async function pushCloudSyncOperations(params: {
             : safeTotalPaisa;
         const billDuePaisa = Math.max(0, safeTotalPaisa - billPaidPaisa);
 
-        batch.set(billRef, {
-          ownerUid,
-          localId: localBillId,
-          billNo,
-          nptDate: op.nptDate,
-          customerName,
-          customerMobile,
-          paymentType,
-          recordType,
-          totalPaisa: safeTotalPaisa,
-          paidPaisa: billPaidPaisa,
-          duePaisa: billDuePaisa,
-          paidPaymentType,
-          profitPaisa: Math.round(profitPaisa),
-          isCancelled: false,
-          cancelReason: '',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-
-        for (const it of itemDocs) {
-          batch.set(doc(db, 'shops', shopDocId, 'bills', billId, 'items', it.id), it.data);
-        }
-
+        let custLocalId: number | null = customerByMobile.get(customerMobile)?.id ?? null;
         if (paymentType === 'Udhaar' && customerMobile && billDuePaisa > 0) {
-          let custLocalId = customerByMobile.get(customerMobile)?.id;
-          const custSnap = await getDocs(
-            query(
-              collection(db, 'shops', shopDocId, 'customers'),
-              where('ownerUid', '==', ownerUid),
-              where('mobile', '==', customerMobile),
-              limit(1)
-            )
-          );
-          if (!custSnap.empty) {
-            const cDoc = custSnap.docs[0];
-            custLocalId = Number(cDoc.data().localId ?? custLocalId ?? makeNumericId());
-            const nextBal = Math.round(Number(cDoc.data().balancePaisa ?? 0) + billDuePaisa);
-            batch.update(cDoc.ref, {
-              name: customerName || String(cDoc.data().name ?? customerMobile),
-              balancePaisa: nextBal,
-              lastEntryDate: op.nptDate,
-              updatedAt: serverTimestamp(),
-            });
+          const { data: existingCust } = await supabase
+            .from('customers')
+            .select('id, local_id, name')
+            .eq('shop_id', shopDocId)
+            .eq('mobile', customerMobile)
+            .maybeSingle();
+
+          if (existingCust?.id) {
+            custLocalId = Math.trunc(Number(existingCust.local_id));
+            if (customerName && customerName !== existingCust.name) {
+              await supabase.from('customers').update({ name: customerName }).eq('id', existingCust.id);
+            }
           } else {
             custLocalId = makeNumericId();
-            const custRef = doc(db, 'shops', shopDocId, 'customers', customerDocId(custLocalId));
-            batch.set(custRef, {
-              ownerUid,
-              localId: custLocalId,
+            const { error: custErr } = await supabase.from('customers').insert({
+              shop_id: shopDocId,
+              owner_uid: ownerUid,
+              local_id: custLocalId,
               name: customerName || customerMobile,
               mobile: customerMobile,
-              balancePaisa: billDuePaisa,
-              lastEntryDate: op.nptDate,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
             });
+            if (custErr) throw new Error(custErr.message);
             customerByMobile.set(customerMobile, {
               id: custLocalId,
               shopId: params.localShopId,
@@ -888,31 +835,84 @@ export async function pushCloudSyncOperations(params: {
               mobile: customerMobile,
             });
           }
+        }
 
+        const { data: insertedBill, error: billErr } = await supabase
+          .from('bills')
+          .insert({
+            shop_id: shopDocId,
+            owner_uid: ownerUid,
+            local_id: localBillId,
+            client_uuid: op.clientUuid,
+            bill_no: billNo,
+            npt_date: op.nptDate,
+            customer_local_id: custLocalId,
+            customer_name: customerName,
+            customer_mobile: customerMobile,
+            payment_type: paymentType,
+            record_type: recordType,
+            total_paisa: safeTotalPaisa,
+            paid_paisa: billPaidPaisa,
+            due_paisa: billDuePaisa,
+            paid_payment_type: paidPaymentType,
+            profit_paisa: Math.round(profitPaisa),
+          })
+          .select('id')
+          .single();
+        if (billErr) throw new Error(billErr.message);
+
+        if (itemRows.length > 0) {
+          const { error: itemsErr } = await supabase
+            .from('bill_items')
+            .insert(itemRows.map((it) => ({ ...it, bill_id: insertedBill.id })));
+          if (itemsErr) throw new Error(itemsErr.message);
+        }
+
+        for (const su of stockUpdates) {
+          await supabase.from('products').update({ stock: su.nextStock }).eq('id', su.id);
+        }
+
+        if (paymentType === 'Udhaar' && custLocalId && billDuePaisa > 0) {
           const entryNote =
             billPaidPaisa > 0
               ? `Bill ${billNo} (Paid ${Math.round(billPaidPaisa / 100)} / ${Math.round(safeTotalPaisa / 100)})`
               : `Bill ${billNo}`;
-          const entryRef = doc(db, 'shops', shopDocId, 'udhaarEntries', safeId('entry', op.clientUuid));
-          batch.set(entryRef, {
-            ownerUid,
-            localId: makeNumericId(),
-            customerId: Math.trunc(custLocalId),
-            billId: localBillId,
-            billNo,
+          await supabase.from('udhaar_entries').insert({
+            shop_id: shopDocId,
+            owner_uid: ownerUid,
+            local_id: makeNumericId(),
+            client_uuid: `${op.clientUuid}_liya`,
+            customer_local_id: Math.trunc(custLocalId),
+            bill_local_id: localBillId,
+            bill_no: billNo,
             type: 'liya',
-            amountPaisa: Math.max(1, billDuePaisa),
-            paymentType: 'Udhaar',
+            amount_paisa: Math.max(1, billDuePaisa),
+            payment_type: 'Udhaar',
             note: clip(entryNote, 240),
-            nptDate: op.nptDate,
-            createdAt: serverTimestamp(),
+            npt_date: op.nptDate,
           });
         }
 
-        await batch.commit();
-        results.push({ clientUuid: op.clientUuid, opType: op.opType, status: 'synced', serverId: localBillId, billNo });
+        results.push({
+          clientUuid: op.clientUuid,
+          opType: op.opType,
+          status: 'synced',
+          serverId: localBillId,
+          billNo,
+        });
       } else if (op.opType === 'jama_create') {
         const payload = op.payload;
+        const { data: existingEntry } = await supabase
+          .from('udhaar_entries')
+          .select('id')
+          .eq('client_uuid', op.clientUuid)
+          .maybeSingle();
+
+        if (existingEntry?.id) {
+          results.push({ clientUuid: op.clientUuid, opType: op.opType, status: 'already_synced' });
+          continue;
+        }
+
         const customerMobile = normalizeNepaliMobile(String(payload.customerMobile ?? ''));
         const amountPaisa = rupeesToPaisa(Number(payload.amount ?? 0));
         if (amountPaisa <= 0) throw new Error('Invalid jama amount.');
@@ -932,66 +932,47 @@ export async function pushCloudSyncOperations(params: {
           240
         );
 
-        const custSnap = await getDocs(
-          query(
-            collection(db, 'shops', shopDocId, 'customers'),
-            where('ownerUid', '==', ownerUid),
-            where('mobile', '==', customerMobile),
-            limit(1)
-          )
-        );
         let custLocalId = Number(payload.customerId ?? 0);
-        const batch = writeBatch(db);
-        if (!custSnap.empty) {
-          const cDoc = custSnap.docs[0];
-          custLocalId = Number(cDoc.data().localId ?? custLocalId);
-          const nextBal = Math.round(Number(cDoc.data().balancePaisa ?? 0) - amountPaisa);
-          batch.update(cDoc.ref, {
-            balancePaisa: nextBal,
-            lastEntryDate: op.nptDate,
-            updatedAt: serverTimestamp(),
-          });
+        if (customerMobile) {
+          const { data: cRow } = await supabase
+            .from('customers')
+            .select('local_id')
+            .eq('shop_id', shopDocId)
+            .eq('mobile', customerMobile)
+            .maybeSingle();
+          if (cRow?.local_id) custLocalId = Math.trunc(Number(cRow.local_id));
         }
 
-        // Load customer's unpaid bills for FIFO settlement (plus explicit target bill as backup)
-        const billDocsByRefPath = new Map<string, (typeof custSnap.docs)[number]>();
+        // Load customer bills for FIFO settlement
+        const candidateRowsMap = new Map<string, Record<string, unknown>>();
         if (isValidNepaliMobile(customerMobile)) {
-          const custBillsSnap = await getDocs(
-            query(
-              collection(db, 'shops', shopDocId, 'bills'),
-              where('ownerUid', '==', ownerUid),
-              where('customerMobile', '==', customerMobile),
-              limit(100)
-            )
-          );
-          for (const d of custBillsSnap.docs) {
-            billDocsByRefPath.set(d.ref.path, d);
+          const { data: cBills } = await supabase
+            .from('bills')
+            .select('*')
+            .eq('shop_id', shopDocId)
+            .eq('customer_mobile', customerMobile)
+            .limit(100);
+          for (const b of cBills ?? []) {
+            candidateRowsMap.set(String(b.id), b as Record<string, unknown>);
           }
         }
         if (linkedBillId || linkedBillNo) {
-          const billQuery = linkedBillId
-            ? query(
-                collection(db, 'shops', shopDocId, 'bills'),
-                where('ownerUid', '==', ownerUid),
-                where('localId', '==', linkedBillId),
-                limit(1)
-              )
-            : query(
-                collection(db, 'shops', shopDocId, 'bills'),
-                where('ownerUid', '==', ownerUid),
-                where('billNo', '==', linkedBillNo),
-                limit(1)
-              );
-          const billSnap = await getDocs(billQuery);
-          for (const d of billSnap.docs) {
-            billDocsByRefPath.set(d.ref.path, d);
+          const q = linkedBillId
+            ? supabase.from('bills').select('*').eq('shop_id', shopDocId).eq('local_id', linkedBillId).limit(1)
+            : supabase.from('bills').select('*').eq('shop_id', shopDocId).eq('bill_no', linkedBillNo).limit(1);
+          const { data: bRows } = await q;
+          for (const b of bRows ?? []) {
+            candidateRowsMap.set(String(b.id), b as Record<string, unknown>);
           }
         }
 
-        const candidateBills = Array.from(billDocsByRefPath.values()).map((bDoc, idx) => {
-          const bd = bDoc.data();
-          const mapped = mapBillDoc(bd, idx + 1, params.localShopId);
-          return { ...mapped, ref: bDoc.ref, rawPaidPaymentType: bd.paidPaymentType };
+        const candidateBills = Array.from(candidateRowsMap.values()).map((bd) => {
+          const mapped = mapBillRow(bd, params.localShopId);
+          return {
+            ...mapped,
+            rowId: String(bd.id),
+            rawPaidPaymentType: bd.paid_payment_type,
+          };
         });
 
         const { allocations } = allocateJamaToBills({
@@ -1003,15 +984,17 @@ export async function pushCloudSyncOperations(params: {
 
         for (const alloc of allocations) {
           const existingPaidType = alloc.bill.rawPaidPaymentType;
-          batch.update(alloc.bill.ref, {
-            paidPaisa: alloc.nextPaidPaisa,
-            duePaisa: alloc.nextDuePaisa,
-            paidPaymentType:
-              existingPaidType === 'eSewa' || existingPaidType === 'Khalti' || existingPaidType === 'Cash'
-                ? existingPaidType
-                : paymentType,
-            updatedAt: serverTimestamp(),
-          });
+          await supabase
+            .from('bills')
+            .update({
+              paid_paisa: alloc.nextPaidPaisa,
+              due_paisa: alloc.nextDuePaisa,
+              paid_payment_type:
+                existingPaidType === 'eSewa' || existingPaidType === 'Khalti' || existingPaidType === 'Cash'
+                  ? existingPaidType
+                  : paymentType,
+            })
+            .eq('id', alloc.bill.rowId);
         }
 
         const primaryBill = allocations[0]?.bill ?? null;
@@ -1019,20 +1002,22 @@ export async function pushCloudSyncOperations(params: {
           primaryBill && primaryBill.id > 0 ? Math.trunc(primaryBill.id) : linkedBillId;
         const entryBillNo = primaryBill?.billNo ? clip(primaryBill.billNo, 48) : linkedBillNo;
 
-        batch.set(doc(db, 'shops', shopDocId, 'udhaarEntries', safeId('entry', op.clientUuid)), {
-          ownerUid,
-          localId: makeNumericId(),
-          customerId: Math.trunc(custLocalId),
-          ...(entryBillId ? { billId: entryBillId } : {}),
-          ...(entryBillNo ? { billNo: entryBillNo } : {}),
+        const { error: eErr } = await supabase.from('udhaar_entries').insert({
+          shop_id: shopDocId,
+          owner_uid: ownerUid,
+          local_id: makeNumericId(),
+          client_uuid: op.clientUuid,
+          customer_local_id: Math.trunc(custLocalId),
+          bill_local_id: entryBillId,
+          bill_no: entryBillNo,
           type: 'jama',
-          amountPaisa,
-          paymentType,
+          amount_paisa: amountPaisa,
+          payment_type: paymentType,
           note: note || (entryBillNo ? `Payment for Bill #${entryBillNo}` : 'Jama repayment'),
-          nptDate: op.nptDate,
-          createdAt: serverTimestamp(),
+          npt_date: op.nptDate,
         });
-        await batch.commit();
+        if (eErr) throw new Error(eErr.message);
+
         results.push({ clientUuid: op.clientUuid, opType: op.opType, status: 'synced' });
       }
     } catch (err) {
@@ -1050,25 +1035,22 @@ export async function pushCloudSyncOperations(params: {
 
 export async function updateCloudShopDetails(
   shopDocId: string,
-  patch: Partial<Pick<ShopDTO, 'name' | 'address' | 'phone' | 'pan' | 'language'>>
+  patch: Partial<Pick<ShopDTO, 'name' | 'address' | 'phone' | 'pan' | 'language' | 'logo'>>
 ): Promise<void> {
-  const path = `shops/${shopDocId}`;
-  try {
-    const updatePayload: Record<string, unknown> = { updatedAt: serverTimestamp() };
-    if (patch.name !== undefined) updatePayload.name = clip(patch.name, 160) || 'My Shop';
-    if (patch.address !== undefined) updatePayload.address = clip(patch.address, 240);
-    if (patch.phone !== undefined) updatePayload.phone = clip(patch.phone, 32);
-    if (patch.pan !== undefined) updatePayload.pan = clip(patch.pan, 32);
-    if (patch.language !== undefined) updatePayload.language = patch.language === 'en' ? 'en' : 'ne';
-    await updateDoc(doc(db, 'shops', shopDocId), updatePayload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  const updatePayload: Record<string, unknown> = {};
+  if (patch.name !== undefined) updatePayload.name = clip(patch.name, 160) || 'My Shop';
+  if (patch.address !== undefined) updatePayload.address = clip(patch.address, 240);
+  if (patch.phone !== undefined) updatePayload.phone = clip(patch.phone, 32);
+  if (patch.pan !== undefined) updatePayload.pan = clip(patch.pan, 32);
+  if (patch.language !== undefined) updatePayload.language = patch.language === 'en' ? 'en' : 'ne';
+  if (patch.logo !== undefined) updatePayload.logo_url = patch.logo;
+  const { error } = await supabase.from('shops').update(updatePayload).eq('id', shopDocId);
+  if (error) throw new Error(error.message);
 }
 
 export async function updateCloudProduct(
   shopDocId: string,
-  ownerUid: string,
+  _ownerUid: string,
   localProductId: number,
   patch: {
     name?: string;
@@ -1081,84 +1063,60 @@ export async function updateCloudProduct(
     isActive?: boolean;
   }
 ): Promise<void> {
-  const colPath = `shops/${shopDocId}/products`;
-  try {
-    const qSnap = await getDocs(
-      query(
-        collection(db, 'shops', shopDocId, 'products'),
-        where('ownerUid', '==', ownerUid),
-        where('localId', '==', localProductId),
-        limit(1)
-      )
-    );
-    if (qSnap.empty) throw new Error('Product not found in cloud.');
-    const updatePayload: Record<string, unknown> = { updatedAt: serverTimestamp() };
-    if (patch.name !== undefined) updatePayload.name = clip(patch.name, 160) || 'Product';
-    if (patch.company !== undefined) updatePayload.company = clip(patch.company, 100);
-    if (patch.sku !== undefined && patch.sku.trim()) updatePayload.sku = clip(normalizeSku(patch.sku), 64);
-    if (patch.costPrice !== undefined) updatePayload.costPricePaisa = rupeesToPaisa(patch.costPrice);
-    if (patch.sellPrice !== undefined) updatePayload.sellPricePaisa = rupeesToPaisa(patch.sellPrice);
-    if (patch.lowStockLimit !== undefined) updatePayload.lowStockLimit = Math.max(0, Number(patch.lowStockLimit));
-    if (patch.unit !== undefined) updatePayload.unit = patch.unit;
-    if (patch.isActive !== undefined) updatePayload.isActive = Boolean(patch.isActive);
-    await updateDoc(qSnap.docs[0].ref, updatePayload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, colPath);
-  }
+  const updatePayload: Record<string, unknown> = {};
+  if (patch.name !== undefined) updatePayload.name = clip(patch.name, 160) || 'Product';
+  if (patch.company !== undefined) updatePayload.company = clip(patch.company, 100);
+  if (patch.sku !== undefined && patch.sku.trim()) updatePayload.sku = clip(normalizeSku(patch.sku), 64);
+  if (patch.costPrice !== undefined) updatePayload.cost_price_paisa = rupeesToPaisa(patch.costPrice);
+  if (patch.sellPrice !== undefined) updatePayload.sell_price_paisa = rupeesToPaisa(patch.sellPrice);
+  if (patch.lowStockLimit !== undefined) updatePayload.low_stock_limit = Math.max(0, Number(patch.lowStockLimit));
+  if (patch.unit !== undefined) updatePayload.unit = patch.unit;
+  if (patch.isActive !== undefined) updatePayload.is_active = Boolean(patch.isActive);
+
+  const { error } = await supabase
+    .from('products')
+    .update(updatePayload)
+    .eq('shop_id', shopDocId)
+    .eq('local_id', localProductId);
+  if (error) throw new Error(error.message);
 }
 
 export async function cancelCloudBill(
   shopDocId: string,
-  ownerUid: string,
+  _ownerUid: string,
   bill: BillDTO,
   reason: string
 ): Promise<BillDTO> {
-  const colPath = `shops/${shopDocId}/bills`;
-  try {
-    const qSnap = await getDocs(
-      query(
-        collection(db, 'shops', shopDocId, 'bills'),
-        where('ownerUid', '==', ownerUid),
-        where('localId', '==', bill.id),
-        limit(1)
-      )
-    );
-    if (qSnap.empty) throw new Error('Bill not found in cloud.');
-    const bDoc = qSnap.docs[0];
-    const batch = writeBatch(db);
-    batch.update(bDoc.ref, {
-      isCancelled: true,
-      cancelReason: clip(reason, 240) || 'Cancelled',
-      updatedAt: serverTimestamp(),
-    });
+  const cleanReason = clip(reason, 240) || 'Cancelled';
+  const { error } = await supabase
+    .from('bills')
+    .update({
+      is_cancelled: true,
+      cancel_reason: cleanReason,
+      cancelled_at: new Date().toISOString(),
+    })
+    .eq('shop_id', shopDocId)
+    .eq('local_id', bill.id);
+  if (error) throw new Error(error.message);
 
-    // Restore stock for each item
-    for (const it of bill.items ?? []) {
-      const pSnap = await getDocs(
-        query(
-          collection(db, 'shops', shopDocId, 'products'),
-          where('ownerUid', '==', ownerUid),
-          where('localId', '==', it.productId),
-          limit(1)
-        )
-      );
-      if (!pSnap.empty) {
-        const nextStock = Number((Number(pSnap.docs[0].data().stock ?? 0) + Number(it.qty)).toFixed(3));
-        batch.update(pSnap.docs[0].ref, {
-          stock: nextStock,
-          updatedAt: serverTimestamp(),
-        });
-      }
+  // Restore stock for each item
+  for (const it of bill.items ?? []) {
+    const { data: prodRow } = await supabase
+      .from('products')
+      .select('id, stock')
+      .eq('shop_id', shopDocId)
+      .eq('local_id', it.productId)
+      .maybeSingle();
+    if (prodRow?.id) {
+      const nextStock = Number((Number(prodRow.stock ?? 0) + Number(it.qty)).toFixed(3));
+      await supabase.from('products').update({ stock: nextStock }).eq('id', prodRow.id);
     }
-
-    await batch.commit();
-    return { ...bill, isCancelled: true, cancelReason: clip(reason, 240) || 'Cancelled' };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, colPath);
   }
+
+  return { ...bill, isCancelled: true, cancelReason: cleanReason };
 }
 
-// ==================== SUPER ADMIN FIRESTORE OPERATIONS ====================
+// ==================== SUPER ADMIN SUPABASE OPERATIONS ====================
 
 export interface CloudAdminShopDTO extends AdminShopDTO {
   docId: string;
@@ -1173,12 +1131,12 @@ export async function adminListCloudShops(): Promise<{
   const today = getNptDateString();
   const month = getNptMonthString();
 
-  let shopsSnap;
-  try {
-    shopsSnap = await getDocs(query(collection(db, 'shops'), limit(100)));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'shops');
-  }
+  const { data: shopRows, error } = await supabase
+    .from('shops')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(200);
+  if (error) throw new Error(error.message);
 
   let todaySaleAll = 0;
   let monthSaleAll = 0;
@@ -1187,70 +1145,82 @@ export async function adminListCloudShops(): Promise<{
   let activeShops = 0;
 
   const shops: CloudAdminShopDTO[] = await Promise.all(
-    shopsSnap.docs.map(async (sDoc) => {
-      const d = sDoc.data();
-      const docId = sDoc.id;
-      const mapped = mapShopDoc(docId, d);
+    (shopRows ?? []).map(async (raw) => {
+      const row = raw as Record<string, unknown>;
+      const docId = String(row.id);
+      const mapped = mapShopRow(row);
       const isExpired = isShopPlanExpired(mapped.planExpiry, today);
       if (mapped.isActive && !isExpired) activeShops += 1;
 
-      const [prodSnap, billSnap, custSnap, entrySnap] = await Promise.all([
-        getDocs(query(collection(db, 'shops', docId, 'products'), limit(200))),
-        getDocs(query(collection(db, 'shops', docId, 'bills'), limit(200))),
-        getDocs(query(collection(db, 'shops', docId, 'customers'), limit(200))),
-        getDocs(query(collection(db, 'shops', docId, 'udhaarEntries'), limit(200))),
+      const [prodRes, billRes, custRes, entryRes] = await Promise.all([
+        supabase.from('products').select('is_active, stock, low_stock_limit').eq('shop_id', docId),
+        supabase
+          .from('bills')
+          .select('npt_date, total_paisa, profit_paisa, is_cancelled')
+          .eq('shop_id', docId),
+        supabase.from('customers').select('local_id, name, mobile').eq('shop_id', docId),
+        supabase
+          .from('udhaar_entries')
+          .select('local_id, customer_local_id, type, amount_paisa, payment_type, note, npt_date, created_at, is_cancelled')
+          .eq('shop_id', docId),
       ]);
 
-      const activeProds = prodSnap.docs.filter((p) => p.data().isActive !== false);
+      const activeProds = (prodRes.data ?? []).filter((p) => p.is_active !== false);
       const lowStockCount = activeProds.filter(
-        (p) => Number(p.data().stock ?? 0) <= Number(p.data().lowStockLimit ?? 5)
+        (p) => Number(p.stock ?? 0) <= Number(p.low_stock_limit ?? 5)
       ).length;
 
       let todaySale = 0;
       let monthSale = 0;
       let monthProfit = 0;
-      for (const b of billSnap.docs) {
-        const bd = b.data();
-        if (bd.isCancelled) continue;
-        const bDate = String(bd.nptDate ?? '');
-        const total = Number(bd.totalPaisa ?? 0);
-        const received =
-          typeof bd.paidPaisa === 'number'
-            ? Math.min(total, Math.max(0, Number(bd.paidPaisa)))
-            : bd.paymentType === 'Udhaar'
-              ? 0
-              : total;
-        const profit = Number(bd.profitPaisa ?? 0);
-        if (bDate === today) todaySale += received;
-        if (bDate.slice(0, 7) === month) {
-          monthSale += received;
+      let billCount = 0;
+
+      for (const b of billRes.data ?? []) {
+        if (b.is_cancelled) continue;
+        billCount += 1;
+        const dStr = isoDate(b.npt_date);
+        const total = Math.round(Number(b.total_paisa ?? 0));
+        const profit = Math.round(Number(b.profit_paisa ?? 0));
+        if (dStr === today) todaySale += total;
+        if (dStr.startsWith(month)) {
+          monthSale += total;
           monthProfit += profit;
         }
       }
 
-      const customers: LocalCustomerRecord[] = custSnap.docs.map((c, idx) => ({
-        id: Number(c.data().localId ?? idx + 1),
-        name: String(c.data().name ?? ''),
-        mobile: String(c.data().mobile ?? ''),
+      const customersLocal: LocalCustomerRecord[] = (custRes.data ?? []).map((c) => ({
+        id: Math.trunc(Number(c.local_id ?? 0)),
+        shopId: mapped.id,
+        name: String(c.name ?? ''),
+        mobile: String(c.mobile ?? ''),
       }));
-      const entries: LocalUdhaarEntryRecord[] = entrySnap.docs.map((e, idx) => ({
-        id: Number(e.data().localId ?? idx + 1),
-        customerId: Number(e.data().customerId ?? 0),
-        billId: typeof e.data().billId === 'number' ? e.data().billId : null,
-        billNo: e.data().billNo ? String(e.data().billNo) : null,
-        type: e.data().type === 'jama' ? 'jama' : 'liya',
-        amountPaisa: Number(e.data().amountPaisa ?? 0),
-        paymentType: (e.data().paymentType as PaymentType) || 'Udhaar',
-        note: String(e.data().note ?? ''),
-        nptDate: String(e.data().nptDate ?? today),
-        createdAt: toIsoString(e.data().createdAt),
-      }));
-      const { totalOutstandingPaisa } = computeLocalUdhaarSummary({ customers, udhaarEntries: entries });
+      const entriesLocal: LocalUdhaarEntryRecord[] = (entryRes.data ?? [])
+        .filter((e) => !e.is_cancelled)
+        .map((e) => ({
+          id: Math.trunc(Number(e.local_id ?? 0)),
+          shopId: mapped.id,
+          customerId: Math.trunc(Number(e.customer_local_id ?? 0)),
+          billId: null,
+          billNo: null,
+          type: e.type === 'jama' ? 'jama' : 'liya',
+          amountPaisa: Math.round(Number(e.amount_paisa ?? 0)),
+          paymentType: (['Cash', 'eSewa', 'Khalti', 'Udhaar'].includes(String(e.payment_type))
+            ? e.payment_type
+            : 'Cash') as PaymentType,
+          note: String(e.note ?? ''),
+          nptDate: isoDate(e.npt_date),
+          createdAt: isoTime(e.created_at),
+        }));
+
+      const udhaarSummary = computeLocalUdhaarSummary({
+        customers: customersLocal,
+        udhaarEntries: entriesLocal,
+      });
 
       todaySaleAll += todaySale;
       monthSaleAll += monthSale;
       monthProfitAll += monthProfit;
-      totalUdhaarAll += totalOutstandingPaisa;
+      totalUdhaarAll += udhaarSummary.totalOutstandingPaisa;
 
       return {
         id: mapped.id,
@@ -1263,23 +1233,21 @@ export async function adminListCloudShops(): Promise<{
         planExpiry: mapped.planExpiry,
         isActive: mapped.isActive,
         isExpired,
-        ownerMobile: String(d.ownerMobile ?? ''),
-        ownerName: String(d.ownerName ?? ''),
-        ownerEmail: String(d.ownerEmail ?? ''),
-        claimed: d.claimed !== false,
+        ownerMobile: String(row.owner_mobile ?? ''),
+        ownerName: String(row.owner_name ?? ''),
+        ownerEmail: String(row.owner_email ?? ''),
+        claimed: row.claimed !== false,
         productCount: activeProds.length,
         lowStockCount,
-        billCount: billSnap.size,
+        billCount,
         todaySalePaisa: todaySale,
         monthSalePaisa: monthSale,
         monthProfitPaisa: monthProfit,
-        udhaarOutstandingPaisa: totalOutstandingPaisa,
-        createdAt: toIsoString(d.createdAt),
+        udhaarOutstandingPaisa: udhaarSummary.totalOutstandingPaisa,
+        createdAt: isoTime(row.created_at),
       };
     })
   );
-
-  shops.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
 
   return {
     shops,
@@ -1301,17 +1269,15 @@ export async function adminEnableCloudMobileLogin(
   password: string
 ): Promise<{ uid: string; email: string }> {
   const { uid, email } = await createMobileAccountWithoutSwitching(mobile, password);
-  const path = `admins/${uid}`;
-  try {
-    await setDoc(doc(db, 'admins', uid), {
+  const { error } = await supabase.from('admins').upsert(
+    {
       uid,
       email: clip(email, 160).toLowerCase(),
-      createdAt: serverTimestamp(),
-    });
-    return { uid, email };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+    },
+    { onConflict: 'uid' }
+  );
+  if (error) throw new Error(error.message);
+  return { uid, email };
 }
 
 export async function adminCreateCloudShop(
@@ -1345,48 +1311,41 @@ export async function adminCreateCloudShop(
   }
 
   const localShopId = makeNumericId();
-  const docId = safeId('shop', localShopId);
-  const path = `shops/${docId}`;
-  try {
-    await setDoc(doc(db, 'shops', docId), {
-      ownerUid,
-      localShopId,
+  const { data, error } = await supabase
+    .from('shops')
+    .insert({
+      owner_uid: ownerUid,
+      local_shop_id: localShopId,
       name: clip(payload.name, 160) || 'New Shop',
       address: clip(payload.address, 240),
       phone: clip(payload.phone || payload.ownerMobile, 32),
       pan: clip(payload.pan, 32),
       plan: payload.plan,
-      planExpiry: payload.planExpiry,
-      isActive: true,
+      plan_expiry: payload.planExpiry,
+      is_active: true,
       language: 'ne',
-      ownerName: clip(payload.ownerName, 120),
-      ownerMobile: clip(normalizeNepaliMobile(payload.ownerMobile) || payload.ownerMobile, 32),
-      ownerEmail,
+      owner_name: clip(payload.ownerName, 120),
+      owner_mobile: clip(normalizeNepaliMobile(payload.ownerMobile) || payload.ownerMobile, 32),
+      owner_email: ownerEmail,
       claimed,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    return docId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+    })
+    .select('id')
+    .single();
+  if (error) throw new Error(error.message);
+  return String(data.id);
 }
 
 export async function adminUpdateCloudShop(
   shopDocId: string,
   patch: Partial<{ plan: ShopPlan; planExpiry: string; isActive: boolean; ownerEmail: string }>
 ): Promise<void> {
-  const path = `shops/${shopDocId}`;
-  try {
-    const data: Record<string, unknown> = { updatedAt: serverTimestamp() };
-    if (patch.plan !== undefined) data.plan = patch.plan;
-    if (patch.planExpiry !== undefined) data.planExpiry = patch.planExpiry;
-    if (patch.isActive !== undefined) data.isActive = Boolean(patch.isActive);
-    if (patch.ownerEmail !== undefined) data.ownerEmail = clip(patch.ownerEmail, 160).toLowerCase();
-    await updateDoc(doc(db, 'shops', shopDocId), data);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  const data: Record<string, unknown> = {};
+  if (patch.plan !== undefined) data.plan = patch.plan;
+  if (patch.planExpiry !== undefined) data.plan_expiry = patch.planExpiry;
+  if (patch.isActive !== undefined) data.is_active = Boolean(patch.isActive);
+  if (patch.ownerEmail !== undefined) data.owner_email = clip(patch.ownerEmail, 160).toLowerCase();
+  const { error } = await supabase.from('shops').update(data).eq('id', shopDocId);
+  if (error) throw new Error(error.message);
 }
 
 export async function adminInspectCloudShop(params: {

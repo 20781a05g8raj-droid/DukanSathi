@@ -42,14 +42,14 @@ import {
   type CloudAdminShopDTO,
 } from '../lib/cloudBackend';
 import {
-  auth,
   BOOTSTRAP_ADMIN_EMAIL,
   changeCurrentMobilePassword,
-  formatFirebaseAuthError,
-  isMobileAuthFirebaseUser,
-  signInWithGooglePopup,
+  formatCloudAuthError,
+  getCurrentCloudUser,
+  isMobileAuthUser,
+  signInWithGoogleOAuth,
   SUPER_ADMIN_MOBILE_ID,
-} from '../lib/firebase';
+} from '../lib/supabase';
 import { getTranslations } from '../lib/i18n';
 import { formatNPR } from '../lib/money';
 import {
@@ -289,7 +289,7 @@ export const AdminScreen: React.FC<{
       await loadShops();
       onNotify('Shop created successfully.');
     } catch (err) {
-      onNotify(formatFirebaseAuthError(err), 'error');
+      onNotify(formatCloudAuthError(err), 'error');
     } finally {
       setSavingCreate(false);
     }
@@ -344,7 +344,8 @@ export const AdminScreen: React.FC<{
     setAccNewPass('');
     setAccGoogleToken('');
     if (isCloudMode) {
-      const mobileLoginActive = isMobileAuthFirebaseUser(auth.currentUser);
+      const currentUser = await getCurrentCloudUser();
+      const mobileLoginActive = isMobileAuthUser(currentUser);
       setAdminAccount({
         id: 1,
         name: 'Raaz (Super Admin)',
@@ -369,12 +370,9 @@ export const AdminScreen: React.FC<{
 
   const handleVerifyAccountWithGoogle = async () => {
     try {
-      const gUser = await signInWithGooglePopup();
-      const tok = await gUser.getIdToken();
-      setAccGoogleToken(tok);
-      onNotify('Google account verified. You can now save a new ID or password.');
+      await signInWithGoogleOAuth('admin');
     } catch (err) {
-      onNotify(formatFirebaseAuthError(err), 'error');
+      onNotify(formatCloudAuthError(err), 'error');
     }
   };
 
@@ -383,7 +381,8 @@ export const AdminScreen: React.FC<{
     setSavingAccount(true);
     try {
       if (isCloudMode) {
-        if (isMobileAuthFirebaseUser(auth.currentUser)) {
+        const currentUser = await getCurrentCloudUser();
+        if (isMobileAuthUser(currentUser)) {
           await changeCurrentMobilePassword(accCurrPass, accNewPass);
         } else {
           await adminEnableCloudMobileLogin(accMobile.trim() || SUPER_ADMIN_MOBILE_ID, accNewPass);
@@ -410,7 +409,7 @@ export const AdminScreen: React.FC<{
       setAccountOpen(false);
       onNotify(t.adminAccountUpdated);
     } catch (err) {
-      onNotify(formatFirebaseAuthError(err), 'error');
+      onNotify(formatCloudAuthError(err), 'error');
     } finally {
       setSavingAccount(false);
     }

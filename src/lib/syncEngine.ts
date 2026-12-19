@@ -38,8 +38,8 @@ import {
   type ShopOfflineSnapshot,
 } from './offlineDb';
 import { getNptDateString } from './timezone';
-import { auth } from './firebase';
-import { pushShopWorkspaceToCloud } from './firestoreSync';
+import { getCurrentCloudUser } from './supabase';
+import { pushShopWorkspaceToCloud } from './cloudSync';
 import {
   pullCloudShopSnapshot,
   pushCloudSyncOperations,
@@ -300,7 +300,7 @@ class OfflineSyncManager {
 
       try {
         if (cloudCtx) {
-          // Pure Firebase Firestore mode (works standalone on Vercel!)
+          // Pure Supabase PostgreSQL mode (works standalone on Vercel!)
           for (let pass = 0; pass < 4; pass++) {
             const queue = await getSyncQueue(targetShopId);
             if (queue.length === 0) break;
@@ -443,15 +443,17 @@ class OfflineSyncManager {
           finalQueue.length === 0 &&
           typeof window !== 'undefined' &&
           navigator.onLine &&
-          auth.currentUser?.emailVerified &&
           this.activeShopMeta &&
           this.shopId === targetShopId
         ) {
-          void pushShopWorkspaceToCloud({
-            user: auth.currentUser,
-            shop: this.activeShopMeta,
-            snapshot: this.snapshot,
-          }).catch((err) => console.warn('Cloud mirror deferred:', err));
+          const currentUser = await getCurrentCloudUser();
+          if (currentUser?.emailVerified) {
+            void pushShopWorkspaceToCloud({
+              user: currentUser,
+              shop: this.activeShopMeta,
+              snapshot: this.snapshot,
+            }).catch((err) => console.warn('Cloud mirror deferred:', err));
+          }
         }
       } catch (err) {
         const isNetOffline = typeof navigator !== 'undefined' && !navigator.onLine;

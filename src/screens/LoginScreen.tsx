@@ -4,13 +4,14 @@ import type { Language } from '../lib/businessRules';
 import type { ShopDTO, UserDTO } from '../lib/api';
 import { resolveCloudSession } from '../lib/cloudBackend';
 import {
-  formatFirebaseAuthError,
+  type CloudAuthUser,
+  formatCloudAuthError,
   registerWithMobilePassword,
-  signInWithGooglePopup,
+  signInWithGoogleOAuth,
   signInWithMobilePassword,
-  signOutFirebase,
+  signOutCloud,
   SUPER_ADMIN_MOBILE_ID,
-} from '../lib/firebase';
+} from '../lib/supabase';
 import { getTranslations } from '../lib/i18n';
 import { PWAInstallButton } from '../components/ui';
 
@@ -43,16 +44,16 @@ export const LoginScreen: React.FC<{
   );
 
   const finishCloudLogin = async (
-    firebaseUser: Awaited<ReturnType<typeof signInWithGooglePopup>>,
+    cloudUser: CloudAuthUser,
     mode: 'shop' | 'admin',
     hints?: { shopNameHint?: string; ownerNameHint?: string }
   ) => {
-    const resolved = await resolveCloudSession(firebaseUser, {
+    const resolved = await resolveCloudSession(cloudUser, {
       preferMode: mode,
       ...hints,
     });
     if (resolved.blockedReason) {
-      await signOutFirebase().catch(() => {});
+      await signOutCloud().catch(() => {});
       setError(resolved.blockedReason);
       setErrorSupportPhone(supportPhone);
       return;
@@ -70,11 +71,9 @@ export const LoginScreen: React.FC<{
     setErrorSupportPhone(null);
     setLoading(true);
     try {
-      const googleUser = await signInWithGooglePopup();
-      await finishCloudLogin(googleUser, mode);
+      await signInWithGoogleOAuth(mode);
     } catch (err) {
-      setError(formatFirebaseAuthError(err));
-    } finally {
+      setError(formatCloudAuthError(err));
       setLoading(false);
     }
   };
@@ -86,17 +85,17 @@ export const LoginScreen: React.FC<{
     setLoading(true);
     try {
       if (tab === 'shop' && shopAuthMode === 'register') {
-        const fbUser = await registerWithMobilePassword(mobile, password);
-        await finishCloudLogin(fbUser, 'shop', {
+        const cloudUser = await registerWithMobilePassword(mobile, password);
+        await finishCloudLogin(cloudUser, 'shop', {
           ownerNameHint: ownerName.trim(),
           shopNameHint: shopName.trim(),
         });
       } else {
-        const fbUser = await signInWithMobilePassword(mobile, password);
-        await finishCloudLogin(fbUser, tab);
+        const cloudUser = await signInWithMobilePassword(mobile, password);
+        await finishCloudLogin(cloudUser, tab);
       }
     } catch (err) {
-      setError(formatFirebaseAuthError(err));
+      setError(formatCloudAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -205,7 +204,7 @@ export const LoginScreen: React.FC<{
             </div>
           )}
 
-          {/* Free Firebase Mobile Number + Password Form (No SMS needed!) */}
+          {/* Free Supabase Mobile Number + Password Form (No SMS needed!) */}
           <form onSubmit={handleMobileSubmit} className="mt-5 space-y-3.5">
             {tab === 'shop' && (
               <div className="grid grid-cols-2 gap-1 p-1 bg-[#F7F7F4] border border-black/5 rounded-xl">
@@ -408,8 +407,8 @@ export const LoginScreen: React.FC<{
             </h2>
             <p className="text-[#4B554E] leading-relaxed">
               {lang === 'ne'
-                ? 'इन्टरनेट नभएको बेला पनि काम गर्छ र नेट आउँदा Firebase क्लाउडमा सुरक्षित रूपमा सिङ्क हुन्छ।'
-                : 'Built for real 4G and intermittent connectivity in Nepal. Save bills locally offline and sync automatically to Firebase cloud storage when back online.'}
+                ? 'इन्टरनेट नभएको बेला पनि काम गर्छ र नेट आउँदा Supabase क्लाउडमा सुरक्षित रूपमा सिङ्क हुन्छ।'
+                : 'Built for real 4G and intermittent connectivity in Nepal. Save bills locally offline and sync automatically to Supabase cloud storage when back online.'}
             </p>
           </div>
         </div>

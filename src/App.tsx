@@ -20,7 +20,12 @@ import {
   updateCloudShopDetails,
 } from './lib/cloudBackend';
 import { DEMO_SHOP_ID } from './lib/demoSeed';
-import { isAuthorizedFirebaseUser, signOutFirebase, subscribeFirebaseAuth } from './lib/firebase';
+import {
+  consumePendingAuthMode,
+  isAuthorizedCloudUser,
+  signOutCloud,
+  subscribeCloudAuth,
+} from './lib/supabase';
 import { getTranslations } from './lib/i18n';
 import { computeLocalDashboard } from './lib/localReports';
 import {
@@ -159,18 +164,20 @@ export default function App() {
       setBooting(true);
     }
 
-    // Revalidate Firebase Auth (in background if already showing cached shop)
+    // Revalidate Supabase Auth (in background if already showing cached shop)
     let authSettled = false;
-    const unsubscribe = subscribeFirebaseAuth(async (fbUser) => {
+    const unsubscribe = subscribeCloudAuth(async (cloudUser) => {
       if (authSettled) return;
       authSettled = true;
       unsubscribe();
 
-      if (isAuthorizedFirebaseUser(fbUser) && fbUser) {
+      if (isAuthorizedCloudUser(cloudUser) && cloudUser) {
         try {
+          const pendingMode = consumePendingAuthMode();
           const preferMode =
-            cachedAuth?.user?.role === 'admin' || isBootstrapAdminUser(fbUser) ? 'admin' : 'shop';
-          const resolved = await resolveCloudSession(fbUser, { preferMode });
+            pendingMode ??
+            (cachedAuth?.user?.role === 'admin' || isBootstrapAdminUser(cloudUser) ? 'admin' : 'shop');
+          const resolved = await resolveCloudSession(cloudUser, { preferMode });
           if (resolved.blockedReason) {
             setBlockedReason(resolved.blockedReason);
             setUser(null);
@@ -258,7 +265,7 @@ export default function App() {
           setShop(null);
           setCloudContext(null);
           setIsCloudSession(false);
-        } else if (typeof navigator !== 'undefined' && navigator.onLine && !fbUser) {
+        } else if (typeof navigator !== 'undefined' && navigator.onLine && !cloudUser) {
           // Signed out online with no legacy session: clear stale cache
           await clearCachedAuthSession();
           syncEngine.clearShop();
@@ -311,7 +318,7 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    await signOutFirebase().catch(() => {});
+    await signOutCloud().catch(() => {});
     if (!isCloudSession && shop?.id !== DEMO_SHOP_ID) {
       await api.logout().catch(() => {});
     }
