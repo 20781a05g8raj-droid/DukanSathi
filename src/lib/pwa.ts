@@ -53,6 +53,8 @@ export function usePWAInstall() {
   );
   const [isInstalled, setIsInstalled] = useState(capturedInstalled);
   const [isIOS, setIsIOS] = useState(false);
+  const [isAndroid, setIsAndroid] = useState(false);
+  const [isInAppBrowser, setIsInAppBrowser] = useState(false);
 
   useEffect(() => {
     const syncState = () => {
@@ -63,8 +65,13 @@ export function usePWAInstall() {
       setDeferredPrompt(capturedPrompt);
     };
 
-    const ua = window.navigator.userAgent.toLowerCase();
-    setIsIOS(/iphone|ipad|ipod/.test(ua));
+    const ua = window.navigator.userAgent || '';
+    const lower = ua.toLowerCase();
+    setIsIOS(/iphone|ipad|ipod/.test(lower));
+    setIsAndroid(/android/.test(lower));
+    setIsInAppBrowser(
+      /fban|fbav|fb_iab|instagram|whatsapp|messenger|telegram|micromessenger|line\/|; wv\)/i.test(ua)
+    );
     syncState();
 
     promptListeners.add(syncState);
@@ -90,6 +97,8 @@ export function usePWAInstall() {
     isInstallable: Boolean(deferredPrompt),
     isInstalled,
     isIOS,
+    isAndroid,
+    isInAppBrowser,
     install,
   };
 }

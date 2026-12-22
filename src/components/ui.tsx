@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
   Candy,
+  Check,
   Coffee,
   Cookie,
+  Copy,
   CupSoda,
   Download,
   Droplets,
@@ -310,10 +312,21 @@ export const PWAInstallButton: React.FC<{ label: string; compact?: boolean }> = 
   label,
   compact = false,
 }) => {
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
-  const [showIOS, setShowIOS] = useState(false);
+  const { isInstallable, isInstalled, isIOS, isAndroid, isInAppBrowser, install } = usePWAInstall();
+  const [showGuide, setShowGuide] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   if (isInstalled) return null;
+
+  const handleCopyUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.origin + '/');
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Fallback: ignore if clipboard API blocked inside WebView
+    }
+  };
 
   if (isInstallable) {
     return (
@@ -333,33 +346,93 @@ export const PWAInstallButton: React.FC<{ label: string; compact?: boolean }> = 
     );
   }
 
-  if (isIOS) {
-    return (
-      <>
-        <button
-          type="button"
-          data-testid="pwa-install-button"
-          onClick={() => setShowIOS(true)}
-          className={
-            compact
-              ? 'min-h-[36px] px-3 rounded-lg bg-[#F1F1EC] hover:bg-emerald-50 border border-[#14532D]/20 text-[#14532D] font-bold text-xs flex items-center gap-1.5 transition whitespace-nowrap'
-              : 'w-full min-h-[48px] px-4 py-3 rounded-xl bg-[#F1F1EC] hover:bg-emerald-50 border border-[#14532D]/20 text-[#14532D] font-semibold text-sm flex items-center justify-center gap-2 transition'
-          }
-        >
-          <Download className="w-4 h-4 shrink-0" />
-          <span>{label}</span>
-        </button>
-        <BottomSheet open={showIOS} onClose={() => setShowIOS(false)} title="Install on iPhone / iPad">
-          <ol className="space-y-3 text-sm text-[#111814] list-decimal pl-5">
-            <li>Tap the Share icon in the Safari toolbar.</li>
-            <li>Scroll down and tap &ldquo;Add to Home Screen&rdquo;.</li>
-            <li>Open DukaanSathi directly from your home screen.</li>
-          </ol>
-        </BottomSheet>
-      </>
-    );
-  }
+  const guideTitle = isInAppBrowser
+    ? 'Open in Browser to Install'
+    : isIOS
+      ? 'Install on iPhone / iPad'
+      : 'Install DukaanSathi App';
 
-  return null;
+  return (
+    <>
+      <button
+        type="button"
+        data-testid="pwa-install-button"
+        onClick={() => setShowGuide(true)}
+        className={
+          compact
+            ? 'min-h-[36px] px-3 rounded-lg bg-[#F1F1EC] hover:bg-emerald-50 border border-[#14532D]/20 text-[#14532D] font-bold text-xs flex items-center gap-1.5 transition whitespace-nowrap'
+            : 'w-full min-h-[48px] px-4 py-3 rounded-xl bg-[#F1F1EC] hover:bg-emerald-50 border border-[#14532D]/20 text-[#14532D] font-bold text-sm flex items-center justify-center gap-2 transition'
+        }
+      >
+        <Download className="w-4 h-4 shrink-0" />
+        <span>{label}</span>
+      </button>
+      <BottomSheet open={showGuide} onClose={() => setShowGuide(false)} title={guideTitle}>
+        <div className="space-y-4">
+          {isInAppBrowser ? (
+            <div className="space-y-3 text-sm text-[#111814]">
+              <p className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-amber-950 font-medium leading-relaxed">
+                You opened this link inside WhatsApp / Facebook / Instagram. Install option only works in{' '}
+                <strong>{isIOS ? 'Safari' : 'Chrome'}</strong>.
+              </p>
+              <ol className="space-y-2.5 list-decimal pl-5 leading-relaxed">
+                <li>
+                  Tap the <strong>⋮ (3 dots)</strong> or Share icon at the corner.
+                </li>
+                <li>
+                  Select <strong>&ldquo;{isIOS ? 'Open in Safari' : 'Open in Chrome / Browser'}&rdquo;</strong>.
+                </li>
+                <li>
+                  Then tap <strong>Install App</strong> (or <strong>Add to Home Screen</strong>).
+                </li>
+              </ol>
+            </div>
+          ) : isIOS ? (
+            <ol className="space-y-3 text-sm text-[#111814] list-decimal pl-5 leading-relaxed">
+              <li>
+                Open this link in <strong>Safari</strong> browser.
+              </li>
+              <li>
+                Tap the <strong>Share (↑)</strong> icon at the bottom toolbar.
+              </li>
+              <li>
+                Scroll down and tap <strong>&ldquo;Add to Home Screen&rdquo;</strong> → <strong>Add</strong>.
+              </li>
+            </ol>
+          ) : isAndroid ? (
+            <ol className="space-y-3 text-sm text-[#111814] list-decimal pl-5 leading-relaxed">
+              <li>
+                Tap the <strong>⋮ (3 dots) menu</strong> at the top-right of Chrome / your browser.
+              </li>
+              <li>
+                Tap <strong>&ldquo;Install app&rdquo;</strong> or <strong>&ldquo;Add to Home screen&rdquo;</strong>.
+              </li>
+              <li>
+                Tap <strong>Install / Add</strong> — DukaanSathi icon will appear on your phone.
+              </li>
+            </ol>
+          ) : (
+            <ol className="space-y-3 text-sm text-[#111814] list-decimal pl-5 leading-relaxed">
+              <li>
+                Open the browser menu (<strong>⋮</strong>) or address bar install icon.
+              </li>
+              <li>
+                Select <strong>&ldquo;Install DukaanSathi&rdquo;</strong> or <strong>&ldquo;Add to Home screen&rdquo;</strong>.
+              </li>
+            </ol>
+          )}
+
+          <button
+            type="button"
+            onClick={() => void handleCopyUrl()}
+            className="w-full min-h-[46px] px-4 rounded-xl bg-[#14532D] hover:bg-[#0F4022] text-white font-bold text-sm flex items-center justify-center gap-2 transition"
+          >
+            {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+            <span>{copied ? 'Link Copied!' : 'Copy App Link'}</span>
+          </button>
+        </div>
+      </BottomSheet>
+    </>
+  );
 };
 
