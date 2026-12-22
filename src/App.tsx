@@ -543,7 +543,7 @@ export default function App() {
         />
 
         {/* Scrollable Content */}
-        <main className="flex-1 w-full max-w-6xl mx-auto p-4 sm:p-6 pb-24 lg:pb-8">
+        <main className="flex-1 w-full max-w-6xl mx-auto px-4 pt-4 sm:px-6 sm:pt-6 pb-[calc(6rem+env(safe-area-inset-bottom))] lg:pb-8">
           <Suspense fallback={<LoadingSkeleton rows={5} />}>
           {tab === 'home' && (
             <DashboardScreen

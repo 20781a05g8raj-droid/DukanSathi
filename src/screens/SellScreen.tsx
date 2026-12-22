@@ -493,7 +493,7 @@ export const SellScreen: React.FC<{
 
       {/* Sticky Thumb-Zone Cart Summary Bar */}
       {cartList.length > 0 && (
-        <div className="fixed bottom-[70px] lg:bottom-4 left-0 right-0 lg:left-[260px] z-30 px-3 sm:px-6 pointer-events-none">
+        <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] lg:bottom-4 left-0 right-0 lg:left-[260px] z-30 px-3 sm:px-6 pointer-events-none">
           <div className="max-w-3xl mx-auto pointer-events-auto rounded-2xl bg-[#14532D] text-white shadow-xl border border-white/10 p-3 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0 pl-1">
               <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
