@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Ban, CheckCircle2, FileText, MessageCircle, Plus, Wallet } from 'lucide-react';
+import { Ban, CheckCircle2, FileText, MessageCircle, MessageSquareText, Phone, Plus, Wallet } from 'lucide-react';
 import {
   buildBillWhatsAppText,
+  buildSmsUrl,
   buildWhatsAppUrl,
+  isValidNepaliMobile,
+  normalizeNepaliMobile,
   type Language,
   type PaymentType,
   type UserRole,
@@ -54,11 +57,16 @@ export const BillModal: React.FC<{
   const [payNote, setPayNote] = useState('');
   const [savingPay, setSavingPay] = useState(false);
   const [loadingItems, setLoadingItems] = useState(false);
+  const [sendMobile, setSendMobile] = useState('');
 
   const liveBill = useMemo(() => {
     if (!bill) return null;
     return snapshot.bills.find((b) => b.id === bill.id || b.billNo === bill.billNo) ?? bill;
   }, [bill, snapshot.bills]);
+
+  useEffect(() => {
+    setSendMobile(liveBill?.customerMobile ?? '');
+  }, [liveBill?.id, liveBill?.customerMobile, open]);
 
   useEffect(() => {
     if (!open || !liveBill || !isOnline || liveBill.id <= 0) return;
@@ -137,7 +145,10 @@ export const BillModal: React.FC<{
     })),
   });
 
-  const whatsappHref = buildWhatsAppUrl(currentBill.customerMobile, whatsappText);
+  const normalizedTargetMobile = sendMobile.trim() ? normalizeNepaliMobile(sendMobile) : '';
+  const hasValidTargetMobile = isValidNepaliMobile(normalizedTargetMobile);
+  const whatsappHref = buildWhatsAppUrl(normalizedTargetMobile || currentBill.customerMobile, whatsappText);
+  const smsHref = buildSmsUrl(normalizedTargetMobile || currentBill.customerMobile, whatsappText);
   const pdfHref = `/api/bills/${currentBill.id}/pdf`;
 
   const handleSettleSubmit = async (e: React.FormEvent) => {
@@ -451,23 +462,67 @@ export const BillModal: React.FC<{
           </form>
         )}
 
+        {/* Direct Customer Receipt Send Number */}
+        <div className="rounded-xl bg-[#F7F7F4] border border-black/10 px-3 py-2.5 space-y-1.5">
+          <label
+            htmlFor="bill-send-mobile"
+            className="text-[11px] font-bold text-[#4B554E] flex items-center justify-between gap-2"
+          >
+            <span>
+              {lang === 'ne'
+                ? 'रसिद पठाउने मोबाइल नम्बर (WhatsApp / SMS)'
+                : 'Send Receipt To (WhatsApp / SMS Number)'}
+            </span>
+            {hasValidTargetMobile && (
+              <span className="text-[#15803D] font-mono tabular-nums">
+                +977 {normalizedTargetMobile}
+              </span>
+            )}
+          </label>
+          <div className="relative">
+            <Phone className="w-4 h-4 text-[#4B554E] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              id="bill-send-mobile"
+              type="tel"
+              inputMode="tel"
+              value={sendMobile}
+              onChange={(e) => setSendMobile(e.target.value)}
+              placeholder={lang === 'ne' ? '98XXXXXXXX राख्नुहोस्' : 'Enter 10-digit mobile (98XXXXXXXX)'}
+              className="w-full min-h-[42px] pl-9 pr-3 rounded-lg bg-white border border-black/15 text-sm font-mono tabular-nums text-[#111814] focus:outline-none focus:ring-2 focus:ring-[#16A34A]"
+            />
+          </div>
+        </div>
+
         {/* Action Buttons */}
-        <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-2.5">
           <a
             href={whatsappHref}
             target="_blank"
             rel="noopener noreferrer"
-            className="min-h-[52px] px-4 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white font-bold text-sm flex items-center justify-center gap-2 transition text-center"
+            className="w-full min-h-[52px] px-4 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white font-bold text-sm flex items-center justify-center gap-2 transition text-center"
           >
             <MessageCircle className="w-5 h-5 shrink-0" />
-            <span>{t.shareWhatsApp}</span>
+            <span>
+              {hasValidTargetMobile
+                ? `${lang === 'ne' ? 'WhatsApp मा पठाउनुहोस्' : 'Send on WhatsApp'} (${normalizedTargetMobile})`
+                : t.shareWhatsApp}
+            </span>
           </a>
+
+          <div className="grid grid-cols-2 gap-3">
+            <a
+              href={smsHref}
+              className="min-h-[48px] px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm flex items-center justify-center gap-2 transition text-center"
+            >
+              <MessageSquareText className="w-4 h-4 shrink-0" />
+              <span>{hasValidTargetMobile ? `SMS (${normalizedTargetMobile.slice(-4)})` : 'SMS'}</span>
+            </a>
 
           {isClientStandalone ? (
             <button
               type="button"
               onClick={() => printBillInvoice(shop, currentBill)}
-              className="min-h-[52px] px-4 rounded-xl bg-[#14532D] hover:bg-[#0F4022] text-white font-bold text-sm flex items-center justify-center gap-2 transition text-center"
+              className="min-h-[48px] px-4 rounded-xl bg-[#14532D] hover:bg-[#0F4022] text-white font-bold text-sm flex items-center justify-center gap-2 transition text-center"
             >
               <FileText className="w-5 h-5 shrink-0" />
               <span>{t.downloadPdf}</span>
@@ -477,7 +532,7 @@ export const BillModal: React.FC<{
               href={pdfHref}
               target="_blank"
               rel="noopener noreferrer"
-              className="min-h-[52px] px-4 rounded-xl bg-[#14532D] hover:bg-[#0F4022] text-white font-bold text-sm flex items-center justify-center gap-2 transition text-center"
+              className="min-h-[48px] px-4 rounded-xl bg-[#14532D] hover:bg-[#0F4022] text-white font-bold text-sm flex items-center justify-center gap-2 transition text-center"
             >
               <FileText className="w-5 h-5 shrink-0" />
               <span>{t.downloadPdf}</span>
@@ -486,12 +541,13 @@ export const BillModal: React.FC<{
             <button
               type="button"
               onClick={() => onNotify('PDF will be available once synced online.', 'error')}
-              className="min-h-[52px] px-4 rounded-xl bg-neutral-200 text-neutral-600 font-bold text-sm flex items-center justify-center gap-2 text-center"
+              className="min-h-[48px] px-4 rounded-xl bg-neutral-200 text-neutral-600 font-bold text-sm flex items-center justify-center gap-2 text-center"
             >
               <FileText className="w-5 h-5 shrink-0" />
               <span>{t.downloadPdf}</span>
             </button>
           )}
+          </div>
         </div>
 
         {onNewBill && (

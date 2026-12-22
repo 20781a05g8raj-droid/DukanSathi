@@ -270,6 +270,20 @@ export function buildWhatsAppUrl(phone: string | null | undefined, message: stri
   return `https://wa.me/?text=${encoded}`;
 }
 
+export function buildSmsUrl(phone: string | null | undefined, message: string): string {
+  const encoded = encodeURIComponent(message);
+  if (phone) {
+    const clean = phone.replace(/\D/g, '');
+    if (clean.length === 10) {
+      return `sms:+977${clean}?body=${encoded}`;
+    }
+    if (clean.length > 10) {
+      return `sms:+${clean}?body=${encoded}`;
+    }
+  }
+  return `sms:?body=${encoded}`;
+}
+
 export function buildBillWhatsAppText(params: {
   shopName: string;
   shopAddress: string;
