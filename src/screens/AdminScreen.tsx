@@ -14,6 +14,7 @@ import {
   PauseCircle,
   PlayCircle,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
   Store,
@@ -91,6 +92,8 @@ export const AdminScreen: React.FC<{
   const [inspectDate, setInspectDate] = useState(getNptDateString());
   const [inspectMonth, setInspectMonth] = useState(getNptMonthString());
   const [inspectHisaabMode, setInspectHisaabMode] = useState<'daily' | 'monthly'>('daily');
+  const [stockSearch, setStockSearch] = useState('');
+  const [stockFilter, setStockFilter] = useState<'active' | 'low' | 'inactive' | 'all'>('active');
 
   const [overview, setOverview] = useState<AdminShopOverviewDTO | null>(null);
   const [shopProducts, setShopProducts] = useState<ProductDTO[]>([]);
@@ -598,7 +601,24 @@ export const AdminScreen: React.FC<{
                               {t.expiryLabel}: <strong className="text-[#111814]">{s.planExpiry}</strong>
                             </span>
                             <span aria-hidden="true">·</span>
-                            <span>{s.productCount} products</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInspectShop(s);
+                                setInspectTab('stock');
+                                setStockFilter('active');
+                                setStockSearch('');
+                              }}
+                              className="inline-flex items-center gap-1 font-bold text-[#14532D] hover:underline"
+                            >
+                              <Package className="w-3.5 h-3.5" />
+                              <span>{s.productCount} products</span>
+                            </button>
+                            {s.lowStockCount > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-red-50 text-[#DC2626] border border-red-200 text-[10px] font-bold">
+                                {s.lowStockCount} low
+                              </span>
+                            )}
                             <span aria-hidden="true">·</span>
                             <span>{s.billCount} bills</span>
                           </div>
@@ -698,9 +718,21 @@ export const AdminScreen: React.FC<{
                   {inspectShop.pan ? ` · PAN: ${inspectShop.pan}` : ''}
                 </div>
               </div>
-              <div className="text-xs font-mono tabular-nums text-[#4B554E]">
-                {t.planLabel}: <strong className="text-[#111814]">{inspectShop.plan}</strong> ·{' '}
-                {t.expiryLabel}: <strong className="text-[#111814]">{inspectShop.planExpiry}</strong>
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="text-xs font-mono tabular-nums text-[#4B554E]">
+                  {t.planLabel}: <strong className="text-[#111814]">{inspectShop.plan}</strong> ·{' '}
+                  {t.expiryLabel}: <strong className="text-[#111814]">{inspectShop.planExpiry}</strong>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadShopDetails(inspectShop, inspectDate, inspectMonth)}
+                  disabled={inspectLoading}
+                  title="Refresh shop data"
+                  className="min-h-[38px] px-3 rounded-xl bg-[#F1F1EC] hover:bg-neutral-200 text-[#14532D] font-bold text-xs flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${inspectLoading ? 'animate-spin' : ''}`} />
+                  <span>Refresh</span>
+                </button>
               </div>
             </div>
 
@@ -710,7 +742,7 @@ export const AdminScreen: React.FC<{
                 [
                   { id: 'hisaab', label: t.adminOverviewTab },
                   { id: 'bills', label: `${t.adminBillsTab} (${shopBills.length})` },
-                  { id: 'stock', label: `${t.adminStockTab} (${shopProducts.length})` },
+                  { id: 'stock', label: `${t.adminStockTab} (${shopProducts.filter((p) => p.isActive !== false).length})` },
                   { id: 'udhaar', label: `${t.adminUdhaarTab} (${shopUdhaar.customers.length})` },
                 ] as const
               ).map((tab) => (
@@ -1026,50 +1058,164 @@ export const AdminScreen: React.FC<{
                 )}
 
                 {/* TAB 3: STOCK / PRODUCTS */}
-                {inspectTab === 'stock' && (
-                  <div className="space-y-3">
-                    {shopProducts.length === 0 ? (
-                      <EmptyState
-                        icon={<Package className="w-7 h-7" />}
-                        title={t.noProductsYet}
-                        subtitle={t.noProductsSub}
-                      />
-                    ) : (
-                      <div className="bg-white rounded-2xl border border-black/10 divide-y divide-black/5 overflow-hidden">
-                        {shopProducts.map((p) => (
-                          <div key={p.id} className="p-4 flex items-center gap-3.5">
-                            <ProductThumb src={p.photo} alt={p.name} className="w-14 h-14 shrink-0" />
-                            <div className="flex-1 min-w-0">
-                              <div className="font-bold text-sm text-[#111814] truncate">{p.name}</div>
-                              {(p.company || p.sku) && (
-                                <div className="text-[11px] text-[#4B554E] font-mono truncate">
-                                  {[p.company, p.sku ? `SKU: ${p.sku}` : ''].filter(Boolean).join(' · ')}
-                                </div>
-                              )}
-                              <div className="text-xs text-[#4B554E] mt-0.5 font-mono tabular-nums flex flex-wrap gap-x-2">
-                                <span>Buy: {formatNPR(p.costPricePaisa)}</span>
-                                <span>· Sell: {formatNPR(p.sellPricePaisa)}</span>
-                                {!p.isActive && <span className="text-[#DC2626] font-bold">· Inactive</span>}
-                              </div>
-                            </div>
-                            <div className="text-right shrink-0">
-                              <div
-                                className={`font-extrabold font-mono tabular-nums text-base whitespace-nowrap ${
-                                  p.isLowStock ? 'text-[#DC2626]' : 'text-[#111814]'
-                                }`}
-                              >
-                                {p.stock} {p.unit}
-                              </div>
-                              <div className="text-[11px] text-[#4B554E]">
-                                {t.minLimit}: {p.lowStockLimit}
-                              </div>
-                            </div>
+                {inspectTab === 'stock' && (() => {
+                  const activeList = shopProducts.filter((p) => p.isActive !== false);
+                  const inactiveList = shopProducts.filter((p) => p.isActive === false);
+                  const lowList = activeList.filter((p) => p.isLowStock || p.stock <= p.lowStockLimit);
+                  const stockValuePaisa = activeList.reduce(
+                    (sum, p) => sum + Math.round(Math.max(0, p.stock) * Math.max(0, p.costPricePaisa)),
+                    0
+                  );
+                  const q = stockSearch.trim().toLowerCase();
+                  const baseList =
+                    stockFilter === 'active'
+                      ? activeList
+                      : stockFilter === 'low'
+                        ? lowList
+                        : stockFilter === 'inactive'
+                          ? inactiveList
+                          : shopProducts;
+                  const visibleProducts = q
+                    ? baseList.filter(
+                        (p) =>
+                          p.name.toLowerCase().includes(q) ||
+                          (p.company || '').toLowerCase().includes(q) ||
+                          (p.sku || '').toLowerCase().includes(q) ||
+                          String(p.unit).toLowerCase().includes(q)
+                      )
+                    : baseList;
+
+                  return (
+                    <div className="space-y-3">
+                      {/* Stock Summary Cards */}
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        <div className="bg-white rounded-2xl border border-black/10 p-3">
+                          <div className="text-[11px] font-semibold text-[#4B554E]">Active Products</div>
+                          <div className="text-xl font-extrabold font-mono tabular-nums text-[#111814]">
+                            {activeList.length}
                           </div>
-                        ))}
+                        </div>
+                        <div className="bg-white rounded-2xl border border-black/10 p-3">
+                          <div className="text-[11px] font-semibold text-[#4B554E]">Low Stock</div>
+                          <div className={`text-xl font-extrabold font-mono tabular-nums ${lowList.length > 0 ? 'text-[#DC2626]' : 'text-[#15803D]'}`}>
+                            {lowList.length}
+                          </div>
+                        </div>
+                        <div className="bg-white rounded-2xl border border-black/10 p-3">
+                          <div className="text-[11px] font-semibold text-[#4B554E]">Stock Value (Buy)</div>
+                          <div className="text-lg font-extrabold font-mono tabular-nums text-[#14532D] truncate">
+                            {formatNPR(stockValuePaisa)}
+                          </div>
+                        </div>
+                        <div className="bg-white rounded-2xl border border-black/10 p-3">
+                          <div className="text-[11px] font-semibold text-[#4B554E]">Deleted / Inactive</div>
+                          <div className="text-xl font-extrabold font-mono tabular-nums text-[#4B554E]">
+                            {inactiveList.length}
+                          </div>
+                        </div>
                       </div>
-                    )}
-                  </div>
-                )}
+
+                      {/* Search & Filter */}
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <div className="relative flex-1">
+                          <Search className="w-4 h-4 text-[#4B554E] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="search"
+                            value={stockSearch}
+                            onChange={(e) => setStockSearch(e.target.value)}
+                            placeholder="Search product name, company, SKU, unit..."
+                            className="w-full min-h-[42px] pl-10 pr-3 rounded-xl bg-white border border-black/10 text-sm focus:outline-none focus:ring-2 focus:ring-[#14532D]"
+                          />
+                        </div>
+                        <div className="flex items-center gap-1.5 overflow-x-auto">
+                          {(
+                            [
+                              { id: 'active', label: `Active (${activeList.length})` },
+                              { id: 'low', label: `Low (${lowList.length})` },
+                              { id: 'inactive', label: `Deleted (${inactiveList.length})` },
+                              { id: 'all', label: `All (${shopProducts.length})` },
+                            ] as const
+                          ).map((f) => (
+                            <button
+                              key={f.id}
+                              type="button"
+                              onClick={() => setStockFilter(f.id)}
+                              className={`min-h-[40px] px-3 rounded-xl text-xs font-bold whitespace-nowrap border transition ${
+                                stockFilter === f.id
+                                  ? 'bg-[#14532D] text-white border-[#14532D]'
+                                  : 'bg-white text-[#4B554E] border-black/10 hover:bg-[#F7F7F4]'
+                              }`}
+                            >
+                              {f.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {visibleProducts.length === 0 ? (
+                        <EmptyState
+                          icon={<Package className="w-7 h-7" />}
+                          title={t.noProductsYet}
+                          subtitle={t.noProductsSub}
+                        />
+                      ) : (
+                        <div className="bg-white rounded-2xl border border-black/10 divide-y divide-black/5 overflow-hidden">
+                          {visibleProducts.map((p) => {
+                            const lineValPaisa = Math.round(Math.max(0, p.stock) * Math.max(0, p.costPricePaisa));
+                            const isLow = p.isActive !== false && (p.isLowStock || p.stock <= p.lowStockLimit);
+                            return (
+                              <div key={p.id} className="p-4 flex items-center gap-3.5">
+                                <ProductThumb
+                                  src={p.photo}
+                                  alt={p.name}
+                                  company={p.company}
+                                  unit={p.unit}
+                                  className="w-12 h-12 shrink-0"
+                                />
+                                <div className="flex-1 min-w-0">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="font-bold text-sm text-[#111814] truncate">{p.name}</span>
+                                    {p.isActive === false ? (
+                                      <span className="px-1.5 py-0.5 rounded bg-red-50 text-[#DC2626] border border-red-200 text-[10px] font-bold">
+                                        Deleted
+                                      </span>
+                                    ) : isLow ? (
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-50 text-[#B45309] border border-amber-200 text-[10px] font-bold">
+                                        Low Stock
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  {(p.company || p.sku) && (
+                                    <div className="text-[11px] text-[#4B554E] font-mono truncate">
+                                      {[p.company, p.sku ? `SKU: ${p.sku}` : ''].filter(Boolean).join(' · ')}
+                                    </div>
+                                  )}
+                                  <div className="text-xs text-[#4B554E] mt-0.5 font-mono tabular-nums flex flex-wrap gap-x-2">
+                                    <span>Buy: {formatNPR(p.costPricePaisa)}</span>
+                                    <span>· Sell: {formatNPR(p.sellPricePaisa)}</span>
+                                    <span>· Value: {formatNPR(lineValPaisa)}</span>
+                                  </div>
+                                </div>
+                                <div className="text-right shrink-0">
+                                  <div
+                                    className={`font-extrabold font-mono tabular-nums text-base whitespace-nowrap ${
+                                      isLow ? 'text-[#DC2626]' : 'text-[#14532D]'
+                                    }`}
+                                  >
+                                    {p.stock} {p.unit}
+                                  </div>
+                                  <div className="text-[11px] text-[#4B554E]">
+                                    {t.minLimit}: {p.lowStockLimit}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* TAB 4: UDHAAR KHATA */}
                 {inspectTab === 'udhaar' && (

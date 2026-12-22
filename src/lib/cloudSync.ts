@@ -1,4 +1,5 @@
 import type { ShopDTO } from './api';
+import { normalizeProductUnit } from './businessRules';
 import type { ShopOfflineSnapshot } from './offlineDb';
 import { type CloudAuthUser, supabase } from './supabase';
 import { getNptDateOffsetString } from './timezone';
@@ -75,7 +76,7 @@ export async function pushShopWorkspaceToCloud(params: {
         sell_price_paisa: Math.max(0, Math.round(p.sellPricePaisa)),
         stock: Math.max(0, Number(p.stock)),
         low_stock_limit: Math.max(0, Number(p.lowStockLimit)),
-        unit: ['piece', 'kg', 'litre', 'packet'].includes(p.unit) ? p.unit : 'piece',
+        unit: normalizeProductUnit(p.unit),
         is_active: p.isActive !== false,
       },
       { onConflict: 'shop_id,local_id' }

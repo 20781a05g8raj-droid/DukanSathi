@@ -5,8 +5,74 @@ export type PaymentType = 'Cash' | 'eSewa' | 'Khalti' | 'Udhaar';
 export type BillRecordType = 'bill' | 'record';
 export type UserRole = 'admin' | 'owner' | 'staff';
 export type ShopPlan = 'Demo' | 'Basic' | 'Standard';
-export type ProductUnit = 'piece' | 'kg' | 'litre' | 'packet';
+export const PRODUCT_UNITS = [
+  'piece',
+  'g',
+  'kg',
+  'ml',
+  'litre',
+  'packet',
+  'box',
+  'dozen',
+  'bottle',
+  'strip',
+  'bag',
+  'bundle',
+  'can',
+  'jar',
+  'pouch',
+  'roll',
+  'pair',
+  'set',
+  'tablet',
+  'metre',
+] as const;
+
+export type ProductUnit = (typeof PRODUCT_UNITS)[number];
 export type Language = 'ne' | 'en';
+
+const PRODUCT_UNIT_SET = new Set<string>(PRODUCT_UNITS);
+
+export function normalizeProductUnit(raw: unknown): ProductUnit {
+  const val = String(raw ?? '').trim().toLowerCase();
+  if (val === 'gm' || val === 'gram' || val === 'grams') return 'g';
+  if (val === 'l' || val === 'ltr' || val === 'liter') return 'litre';
+  if (val === 'pc' || val === 'pcs') return 'piece';
+  if (val === 'pkt' || val === 'pack') return 'packet';
+  if (val === 'm' || val === 'meter') return 'metre';
+  if (val === 'tab' || val === 'tabs') return 'tablet';
+  if (val === 'doz') return 'dozen';
+  if (val === 'btl') return 'bottle';
+  if (PRODUCT_UNIT_SET.has(val)) return val as ProductUnit;
+  return 'piece';
+}
+
+const UNIT_LABELS: Record<ProductUnit, { en: string; ne: string }> = {
+  piece: { en: 'piece (pc)', ne: 'थान (piece)' },
+  g: { en: 'g (gram)', ne: 'ग्राम (g)' },
+  kg: { en: 'kg (kilogram)', ne: 'केजी (kg)' },
+  ml: { en: 'ml (millilitre)', ne: 'मिलि (ml)' },
+  litre: { en: 'litre (L)', ne: 'लिटर (litre)' },
+  packet: { en: 'packet (pkt)', ne: 'प्याकेट (packet)' },
+  box: { en: 'box', ne: 'बक्स (box)' },
+  dozen: { en: 'dozen (12)', ne: 'दर्जन (dozen)' },
+  bottle: { en: 'bottle', ne: 'बोतल (bottle)' },
+  strip: { en: 'strip', ne: 'स्ट्रिप (strip)' },
+  bag: { en: 'bag / sack', ne: 'बोरा / झोला (bag)' },
+  bundle: { en: 'bundle', ne: 'बण्डल (bundle)' },
+  can: { en: 'can / tin', ne: 'क्यान / टिन (can)' },
+  jar: { en: 'jar / dabba', ne: 'जार / डब्बा (jar)' },
+  pouch: { en: 'pouch', ne: 'पाउच (pouch)' },
+  roll: { en: 'roll', ne: 'रोल (roll)' },
+  pair: { en: 'pair', ne: 'जोडी (pair)' },
+  set: { en: 'set', ne: 'सेट (set)' },
+  tablet: { en: 'tablet / cap', ne: 'ट्याब्लेट (tablet)' },
+  metre: { en: 'metre (m)', ne: 'मिटर (metre)' },
+};
+
+export function formatUnitOptionLabel(unit: ProductUnit, lang: Language): string {
+  return UNIT_LABELS[unit]?.[lang] ?? unit;
+}
 
 export function normalizeSku(raw: string): string {
   return raw

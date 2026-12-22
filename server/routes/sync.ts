@@ -7,6 +7,7 @@ import {
   normalizeNepaliMobile,
   normalizeSku,
   parseBillSequence,
+  PRODUCT_UNITS,
   type BillRecordType,
   type PaymentType,
   type ProductUnit,
@@ -19,7 +20,7 @@ import { mapProductRow, type ProductRow } from './products';
 import { isAllowedImageValue } from './shop';
 
 const ALLOWED_PAYMENTS: PaymentType[] = ['Cash', 'eSewa', 'Khalti', 'Udhaar'];
-const ALLOWED_UNITS: ProductUnit[] = ['piece', 'kg', 'litre', 'packet'];
+const ALLOWED_UNITS: readonly ProductUnit[] = PRODUCT_UNITS;
 const JAMA_PAYMENTS: PaymentType[] = ['Cash', 'eSewa', 'Khalti'];
 
 export function recalculateProductStock(db: Database.Database, shopId: number, productId: number): number {

@@ -221,8 +221,9 @@ export function detectProductAvatarCategory(
       return rule.category;
     }
   }
-  if (unit === 'litre') return 'drink';
-  if (unit === 'kg') return 'grain';
+  if (unit === 'litre' || unit === 'ml' || unit === 'bottle') return 'drink';
+  if (unit === 'kg' || unit === 'g' || unit === 'bag') return 'grain';
+  if (unit === 'tablet' || unit === 'strip') return 'health';
   return 'default';
 }
 

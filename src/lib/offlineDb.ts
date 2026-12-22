@@ -201,10 +201,11 @@ export async function readShopOfflineSnapshot(shopId: number): Promise<ShopOffli
   ]);
 
   products.sort((a, b) => a.name.localeCompare(b.name));
+  const activeProducts = products.filter((p) => p.isActive !== false);
   bills.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : b.id - a.id));
   udhaarEntries.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : b.id - a.id));
 
-  return { products, customers, udhaarEntries, bills, lastSyncedAt };
+  return { products: activeProducts, customers, udhaarEntries, bills, lastSyncedAt };
 }
 
 export async function saveShopOfflineSnapshot(shopId: number, snapshot: ShopOfflineSnapshot): Promise<void> {
@@ -222,6 +223,14 @@ export async function upsertLocalProduct(shopId: number, product: ProductDTO): P
   const db = await openOfflineDb();
   const tx = db.transaction('products', 'readwrite');
   tx.objectStore('products').put({ ...product, shopId });
+  await txDone(tx);
+}
+
+export async function deleteLocalProduct(productId: number): Promise<void> {
+  if (!hasIndexedDb()) return;
+  const db = await openOfflineDb();
+  const tx = db.transaction('products', 'readwrite');
+  tx.objectStore('products').delete(productId);
   await txDone(tx);
 }
 

@@ -50,20 +50,22 @@ export const SellScreen: React.FC<{
     changePaisa: number;
   } | null>(null);
 
+  const activeProducts = useMemo(() => products.filter((p) => p.isActive !== false), [products]);
+
   const companies = useMemo(() => {
     const map = new Map<string, string>();
-    for (const p of products) {
+    for (const p of activeProducts) {
       const c = (p.company || '').trim();
       if (c && !map.has(c.toLowerCase())) {
         map.set(c.toLowerCase(), c);
       }
     }
     return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
-  }, [products]);
+  }, [activeProducts]);
 
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return products.filter((p) => {
+    return activeProducts.filter((p) => {
       if (
         selectedCompany !== 'ALL' &&
         (p.company || '').trim().toLowerCase() !== selectedCompany.toLowerCase()
@@ -77,7 +79,7 @@ export const SellScreen: React.FC<{
         (p.sku || '').toLowerCase().includes(q)
       );
     });
-  }, [products, search, selectedCompany]);
+  }, [activeProducts, search, selectedCompany]);
 
   const cartList = useMemo(() => Object.values(cart), [cart]);
 

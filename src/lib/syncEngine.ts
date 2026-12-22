@@ -23,6 +23,7 @@ import {
   rupeesToPaisa,
 } from './money';
 import {
+  deleteLocalProduct,
   enqueueSyncItem,
   getSyncQueue,
   markSyncItemError,
@@ -145,10 +146,49 @@ class OfflineSyncManager {
       ...this.snapshot,
       products: this.snapshot.products
         .map((p) => (p.id === updated.id ? updated : p))
-        .filter((p) => p.isActive)
+        .filter((p) => p.isActive !== false)
         .sort((a, b) => a.name.localeCompare(b.name)),
     };
-    await upsertLocalProduct(this.shopId, updated);
+    if (updated.isActive === false) {
+      await deleteLocalProduct(updated.id);
+    } else {
+      await upsertLocalProduct(this.shopId, updated);
+    }
+    this.emit();
+  }
+
+  async removePendingProductOffline(productId: number) {
+    if (!this.shopId) return;
+    const shopId = this.shopId;
+    this.snapshot = {
+      ...this.snapshot,
+      products: this.snapshot.products.filter((p) => p.id !== productId),
+    };
+    const pendingUuid = this.productUuidByLocalId.get(productId);
+    const queue = await getSyncQueue(shopId);
+    const toRemove = queue
+      .filter((item) => {
+        if (item.opType === 'product_create') {
+          return (
+            item.payload.tempLocalId === productId ||
+            (Boolean(pendingUuid) && item.clientUuid === pendingUuid)
+          );
+        }
+        if (item.opType === 'purchase_create') {
+          return (
+            item.payload.productId === productId ||
+            (Boolean(pendingUuid) && item.payload.productClientUuid === pendingUuid)
+          );
+        }
+        return false;
+      })
+      .map((item) => item.clientUuid);
+    await Promise.all([
+      deleteLocalProduct(productId),
+      toRemove.length > 0 ? removeSyncItems(toRemove) : Promise.resolve(),
+    ]);
+    this.productUuidByLocalId.delete(productId);
+    await this.refreshPendingCount();
     this.emit();
   }
 

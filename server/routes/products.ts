@@ -1,12 +1,12 @@
 import type Database from 'better-sqlite3';
 import { Router } from 'express';
-import { generateProductSku, normalizeSku, type ProductUnit } from '../../src/lib/businessRules';
+import { generateProductSku, normalizeSku, PRODUCT_UNITS, type ProductUnit } from '../../src/lib/businessRules';
 import { rupeesToPaisa } from '../../src/lib/money';
 import { getNptDateString } from '../../src/lib/timezone';
 import { createAuthMiddleware } from '../auth';
 import { isAllowedImageValue } from './shop';
 
-const ALLOWED_UNITS: ProductUnit[] = ['piece', 'kg', 'litre', 'packet'];
+const ALLOWED_UNITS: readonly ProductUnit[] = PRODUCT_UNITS;
 
 export interface ProductRow {
   id: number;

@@ -19,6 +19,7 @@ import {
   isShopPlanExpired,
   isValidNepaliMobile,
   normalizeNepaliMobile,
+  normalizeProductUnit,
   normalizeSku,
   type BillRecordType,
   type PaymentType,
@@ -96,9 +97,7 @@ function mapShopRow(row: Record<string, unknown>): ShopDTO {
 function mapProductRow(row: Record<string, unknown>, localShopId: number): ProductDTO {
   const stock = Number(row.stock ?? 0);
   const lowStockLimit = Number(row.low_stock_limit ?? 5);
-  const unit = (['piece', 'kg', 'litre', 'packet'].includes(String(row.unit))
-    ? row.unit
-    : 'piece') as ProductUnit;
+  const unit = normalizeProductUnit(row.unit);
   return {
     id: Math.trunc(Number(row.local_id ?? 0)),
     shopId: localShopId,
@@ -446,14 +445,19 @@ export async function pullCloudShopSnapshot(params: {
 }): Promise<{ shop: ShopDTO; snapshot: ShopOfflineSnapshot }> {
   const { shopDocId, localShopId } = params;
 
+  let productsQuery = supabase
+    .from('products')
+    .select('*')
+    .eq('shop_id', shopDocId)
+    .order('created_at', { ascending: true })
+    .limit(500);
+  if (!params.isAdmin) {
+    productsQuery = productsQuery.eq('is_active', true);
+  }
+
   const [shopRes, prodRes, billRes, custRes, entryRes] = await Promise.all([
     supabase.from('shops').select('*').eq('id', shopDocId).single(),
-    supabase
-      .from('products')
-      .select('*')
-      .eq('shop_id', shopDocId)
-      .order('created_at', { ascending: true })
-      .limit(500),
+    productsQuery,
     supabase
       .from('bills')
       .select('*, bill_items(*)')
@@ -579,9 +583,7 @@ export async function pushCloudSyncOperations(params: {
         const sellPricePaisa = rupeesToPaisa(Number(payload.sellPrice ?? 0));
         const stock = Math.max(0, Number(payload.stock ?? 0));
         const lowStockLimit = Math.max(0, Number(payload.lowStockLimit ?? 5));
-        const unit = (['piece', 'kg', 'litre', 'packet'].includes(String(payload.unit))
-          ? payload.unit
-          : 'piece') as ProductUnit;
+        const unit = normalizeProductUnit(payload.unit);
         const serverId = makeNumericId();
 
         // Idempotent upsert by client_uuid
@@ -743,11 +745,7 @@ export async function pushCloudSyncOperations(params: {
             .maybeSingle();
 
           const pName = clip(String(pRow?.name ?? cachedProd?.name ?? 'Item'), 160);
-          const unit = (['piece', 'kg', 'litre', 'packet'].includes(
-            String(pRow?.unit ?? cachedProd?.unit ?? 'piece')
-          )
-            ? String(pRow?.unit ?? cachedProd?.unit ?? 'piece')
-            : 'piece') as ProductUnit;
+          const unit = normalizeProductUnit(pRow?.unit ?? cachedProd?.unit ?? 'piece');
           const costRatePaisa = Math.max(
             0,
             Math.round(Number(pRow?.cost_price_paisa ?? cachedProd?.costPricePaisa ?? 0))
@@ -1073,12 +1071,16 @@ export async function updateCloudProduct(
   if (patch.unit !== undefined) updatePayload.unit = patch.unit;
   if (patch.isActive !== undefined) updatePayload.is_active = Boolean(patch.isActive);
 
-  const { error } = await supabase
+  const { data: updatedRows, error } = await supabase
     .from('products')
     .update(updatePayload)
     .eq('shop_id', shopDocId)
-    .eq('local_id', localProductId);
+    .eq('local_id', localProductId)
+    .select('id');
   if (error) throw new Error(error.message);
+  if (!updatedRows || updatedRows.length === 0) {
+    throw new Error('Product was not found on server. Please refresh and try again.');
+  }
 }
 
 export async function cancelCloudBill(
@@ -1165,6 +1167,12 @@ export async function adminListCloudShops(): Promise<{
           .eq('shop_id', docId),
       ]);
 
+      if (prodRes.error) {
+        console.warn(`Admin products load error for shop ${docId}:`, prodRes.error.message);
+      }
+      if (billRes.error) {
+        console.warn(`Admin bills load error for shop ${docId}:`, billRes.error.message);
+      }
       const activeProds = (prodRes.data ?? []).filter((p) => p.is_active !== false);
       const lowStockCount = activeProds.filter(
         (p) => Number(p.stock ?? 0) <= Number(p.low_stock_limit ?? 5)

@@ -10,8 +10,10 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  formatUnitOptionLabel,
   generateProductSku,
   normalizeSku,
+  PRODUCT_UNITS,
   type Language,
   type ProductUnit,
 } from '../lib/businessRules';
@@ -23,7 +25,6 @@ import { formatNPR, paisaToRupeesNumber, rupeesToPaisa } from '../lib/money';
 import { syncEngine } from '../lib/syncEngine';
 import { BottomSheet, EmptyState, LoadingSkeleton, ProductThumb } from '../components/ui';
 
-const UNITS: ProductUnit[] = ['piece', 'kg', 'litre', 'packet'];
 const PRESET_COMPANIES = ['Dabur', 'Himalaya', 'Emami', 'ORYIZON', 'Local'];
 
 export const StockScreen: React.FC<{
@@ -59,16 +60,18 @@ export const StockScreen: React.FC<{
   const [purCost, setPurCost] = useState('');
   const [savingPurchase, setSavingPurchase] = useState(false);
 
+  const activeProducts = useMemo(() => products.filter((p) => p.isActive !== false), [products]);
+
   const companies = useMemo(() => {
     const map = new Map<string, string>();
-    for (const p of products) {
+    for (const p of activeProducts) {
       const c = (p.company || '').trim();
       if (c && !map.has(c.toLowerCase())) {
         map.set(c.toLowerCase(), c);
       }
     }
     return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
-  }, [products]);
+  }, [activeProducts]);
 
   const suggestedCompanies = useMemo(() => {
     const map = new Map<string, string>();
@@ -83,7 +86,7 @@ export const StockScreen: React.FC<{
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return products.filter((p) => {
+    return activeProducts.filter((p) => {
       if (
         selectedCompany !== 'ALL' &&
         (p.company || '').trim().toLowerCase() !== selectedCompany.toLowerCase()
@@ -97,7 +100,7 @@ export const StockScreen: React.FC<{
         (p.sku || '').toLowerCase().includes(q)
       );
     });
-  }, [products, search, selectedCompany]);
+  }, [activeProducts, search, selectedCompany]);
 
   const openAddSheet = () => {
     setEditingProduct(null);
@@ -239,8 +242,21 @@ export const StockScreen: React.FC<{
     if (!editingProduct) return;
     const cloudCtx = syncEngine.getCloudContext();
     const isDemo = syncEngine.isLocalDemoMode();
-    if (!isDemo && (!navigator.onLine || editingProduct.id < 0)) {
-      onNotify('Reconnect to internet to deactivate a product.', 'error');
+    if (!isDemo && editingProduct.id < 0) {
+      setSavingProduct(true);
+      try {
+        await syncEngine.removePendingProductOffline(editingProduct.id);
+        setProductSheetOpen(false);
+        onNotify('Product deleted.');
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : 'Could not delete product.', 'error');
+      } finally {
+        setSavingProduct(false);
+      }
+      return;
+    }
+    if (!isDemo && !navigator.onLine) {
+      onNotify('Reconnect to internet to delete this product.', 'error');
       return;
     }
     setSavingProduct(true);
@@ -257,9 +273,9 @@ export const StockScreen: React.FC<{
         onRefresh();
       }
       setProductSheetOpen(false);
-      onNotify('Product deactivated.');
+      onNotify('Product deleted.');
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not deactivate product.', 'error');
+      onNotify(err instanceof Error ? err.message : 'Could not delete product.', 'error');
     } finally {
       setSavingProduct(false);
     }
@@ -604,7 +620,7 @@ export const StockScreen: React.FC<{
                   id="prod-stock"
                   type="number"
                   inputMode="decimal"
-                  step="0.01"
+                  step="any"
                   min="0"
                   required
                   value={pStock}
@@ -629,7 +645,7 @@ export const StockScreen: React.FC<{
                 id="prod-limit"
                 type="number"
                 inputMode="decimal"
-                step="0.01"
+                step="any"
                 min="0"
                 required
                 value={pLimit}
@@ -646,11 +662,11 @@ export const StockScreen: React.FC<{
                 id="prod-unit"
                 value={pUnit}
                 onChange={(e) => setPUnit(e.target.value as ProductUnit)}
-                className="w-full min-h-[48px] px-2.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[15px] font-medium"
+                className="w-full min-h-[48px] px-2.5 rounded-xl bg-[#F7F7F4] border border-black/15 text-[14px] font-medium"
               >
-                {UNITS.map((u) => (
+                {PRODUCT_UNITS.map((u) => (
                   <option key={u} value={u}>
-                    {u}
+                    {formatUnitOptionLabel(u, lang)}
                   </option>
                 ))}
               </select>
@@ -733,8 +749,8 @@ export const StockScreen: React.FC<{
                 id="pur-qty"
                 type="number"
                 inputMode="decimal"
-                step="0.01"
-                min="0.01"
+                step="any"
+                min="0.001"
                 required
                 value={purQty}
                 onChange={(e) => setPurQty(e.target.value)}
