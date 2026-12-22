@@ -1360,6 +1360,18 @@ export async function adminUpdateCloudShop(
   if (error) throw new Error(error.message);
 }
 
+export async function adminDeleteCloudShop(shopDocId: string): Promise<void> {
+  const { data, error } = await supabase
+    .from('shops')
+    .delete()
+    .eq('id', shopDocId)
+    .select('id');
+  if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error('Shop could not be deleted (not found or permission denied).');
+  }
+}
+
 export async function adminInspectCloudShop(params: {
   shopDocId: string;
   localShopId: number;

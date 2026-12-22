@@ -18,6 +18,7 @@ import {
   Search,
   ShieldCheck,
   Store,
+  Trash2,
 } from 'lucide-react';
 import type { Language, ShopPlan } from '../lib/businessRules';
 import {
@@ -35,6 +36,7 @@ import {
 } from '../lib/api';
 import {
   adminCreateCloudShop,
+  adminDeleteCloudShop,
   adminEnableCloudMobileLogin,
   adminInspectCloudShop,
   adminListCloudShops,
@@ -135,6 +137,10 @@ export const AdminScreen: React.FC<{
   const [eOwnerEmail, setEOwnerEmail] = useState('');
   const [eResetPass, setEResetPass] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
+
+  // Delete Shop Confirmation Sheet
+  const [deleteTarget, setDeleteTarget] = useState<(AdminShopDTO & Partial<CloudAdminShopDTO>) | null>(null);
+  const [deletingShop, setDeletingShop] = useState(false);
 
   // Super Admin Account (ID & Password) Sheet
   const [accountOpen, setAccountOpen] = useState(false);
@@ -310,6 +316,30 @@ export const AdminScreen: React.FC<{
       onNotify(shop.isActive ? `${shop.name} paused.` : `${shop.name} approved & activated!`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not update shop.', 'error');
+    }
+  };
+
+  const handleConfirmDeleteShop = async () => {
+    if (!deleteTarget) return;
+    if (!isCloudMode || !deleteTarget.docId) {
+      onNotify('Shop delete is only available in cloud (Supabase) mode.', 'error');
+      return;
+    }
+    setDeletingShop(true);
+    try {
+      await adminDeleteCloudShop(deleteTarget.docId);
+      const removedName = deleteTarget.name;
+      if (inspectShop?.docId === deleteTarget.docId) {
+        setInspectShop(null);
+        setOverview(null);
+      }
+      setDeleteTarget(null);
+      await loadShops();
+      onNotify(`${removedName} deleted permanently.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not delete shop.', 'error');
+    } finally {
+      setDeletingShop(false);
     }
   };
 
@@ -747,6 +777,17 @@ export const AdminScreen: React.FC<{
                                 <span>Approve &amp; Activate</span>
                               </>
                             )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(s)}
+                            aria-label={`Delete ${s.name}`}
+                            title="Delete shop"
+                            className="min-h-[44px] min-w-[44px] px-3 rounded-xl border border-red-200 bg-white hover:bg-red-50 text-[#DC2626] font-bold text-xs flex items-center justify-center gap-1.5 transition"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                            <span className="hidden sm:inline">Delete</span>
                           </button>
                         </div>
                       </div>
@@ -1823,6 +1864,49 @@ export const AdminScreen: React.FC<{
               </>
             )}
           </form>
+        )}
+      </BottomSheet>
+
+      {/* Delete Shop Confirmation Sheet */}
+      <BottomSheet
+        open={Boolean(deleteTarget)}
+        onClose={() => {
+          if (!deletingShop) setDeleteTarget(null);
+        }}
+        title={deleteTarget ? `Delete ${deleteTarget.name}?` : 'Delete Shop'}
+      >
+        {deleteTarget && (
+          <div className="space-y-4">
+            <div className="p-4 rounded-2xl bg-red-50 border border-red-200 space-y-1.5 text-sm text-red-900">
+              <div className="font-extrabold">
+                {deleteTarget.name} ({deleteTarget.ownerMobile || deleteTarget.ownerEmail || 'Owner'})
+              </div>
+              <p className="text-xs leading-relaxed">
+                This will permanently delete this shop along with all its{' '}
+                <strong>{deleteTarget.productCount} products</strong>,{' '}
+                <strong>{deleteTarget.billCount} bills</strong>, customers, and udhaar records. This action cannot be undone.
+              </p>
+            </div>
+            <div className="flex gap-2.5">
+              <button
+                type="button"
+                disabled={deletingShop}
+                onClick={() => setDeleteTarget(null)}
+                className="flex-1 min-h-[48px] rounded-xl bg-white border border-black/15 text-sm font-bold text-[#111814]"
+              >
+                {t.close}
+              </button>
+              <button
+                type="button"
+                disabled={deletingShop}
+                onClick={() => void handleConfirmDeleteShop()}
+                className="flex-1 min-h-[48px] rounded-xl bg-[#DC2626] hover:bg-red-700 disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>{deletingShop ? 'Deleting...' : 'Delete Permanently'}</span>
+              </button>
+            </div>
+          </div>
         )}
       </BottomSheet>
     </div>
