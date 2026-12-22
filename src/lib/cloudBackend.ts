@@ -325,8 +325,10 @@ export async function resolveCloudSession(
     }
   }
 
-  // Create a fresh shop for first-time sign-ups
+  // Create a fresh shop for first-time sign-ups (starts PENDING until Super Admin approves)
+  let isNewlyCreated = false;
   if (!shopRow) {
+    isNewlyCreated = true;
     const localShopId = makeNumericId();
     const defaultName =
       clip(options?.shopNameHint, 160) ||
@@ -350,7 +352,7 @@ export async function resolveCloudSession(
         pan: '',
         plan: 'Demo',
         plan_expiry: getNptDateOffsetString(30),
-        is_active: true,
+        is_active: false,
         language: 'ne',
         owner_name: defaultOwnerName,
         owner_mobile: mobileFromAlias,
@@ -378,7 +380,9 @@ export async function resolveCloudSession(
   const isExpired = isShopPlanExpired(mappedShop.planExpiry, today);
   let blockedReason: string | undefined;
   if (!mappedShop.isActive) {
-    blockedReason = 'Your shop account has been deactivated. Please contact support.';
+    blockedReason = isNewlyCreated
+      ? 'Your shop request has been submitted and is pending Super Admin approval. Once approved, you can log in with your account.'
+      : 'Your shop is awaiting Super Admin approval (or is currently paused). Please contact support to activate it.';
   } else if (isExpired) {
     blockedReason = `Your ${mappedShop.plan} plan expired on ${mappedShop.planExpiry}. Please contact support to renew.`;
   }

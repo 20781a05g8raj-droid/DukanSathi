@@ -187,22 +187,29 @@ export const LoginScreen: React.FC<{
             {tab === 'admin' ? t.adminLoginTitle : t.loginTitle}
           </h2>
 
-          {error && (
-            <div
-              role="alert"
-              className="mt-4 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm font-medium break-words"
-            >
-              <p>{error}</p>
-              {errorSupportPhone && (
-                <p className="mt-1.5 text-xs font-semibold">
-                  {t.needHelp}{' '}
-                  <a href={`tel:${errorSupportPhone}`} className="underline">
-                    {errorSupportPhone}
-                  </a>
-                </p>
-              )}
-            </div>
-          )}
+          {error && (() => {
+            const isPendingApproval = /pending|awaiting/i.test(error) && /approval/i.test(error);
+            return (
+              <div
+                role="alert"
+                className={`mt-4 p-3.5 rounded-xl border text-sm font-medium break-words ${
+                  isPendingApproval
+                    ? 'bg-amber-50 border-amber-300 text-amber-950'
+                    : 'bg-red-50 border-red-200 text-red-800'
+                }`}
+              >
+                <p>{error}</p>
+                {errorSupportPhone && (
+                  <p className="mt-1.5 text-xs font-semibold">
+                    {t.needHelp}{' '}
+                    <a href={`tel:${errorSupportPhone}`} className="underline">
+                      {errorSupportPhone}
+                    </a>
+                  </p>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Free Supabase Mobile Number + Password Form (No SMS needed!) */}
           <form onSubmit={handleMobileSubmit} className="mt-5 space-y-3.5">

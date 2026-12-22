@@ -85,6 +85,7 @@ export const AdminScreen: React.FC<{
   const [platformSummary, setPlatformSummary] = useState<AdminPlatformSummaryDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
+  const [shopStatusFilter, setShopStatusFilter] = useState<'all' | 'pending' | 'active' | 'expired'>('all');
 
   // Selected shop for full inspection
   const [inspectShop, setInspectShop] = useState<(AdminShopDTO & Partial<CloudAdminShopDTO>) | null>(null);
@@ -306,7 +307,7 @@ export const AdminScreen: React.FC<{
         await api.adminUpdateShop(shop.id, { isActive: !shop.isActive });
       }
       await loadShops();
-      onNotify(shop.isActive ? `${shop.name} paused.` : `${shop.name} activated.`);
+      onNotify(shop.isActive ? `${shop.name} paused.` : `${shop.name} approved & activated!`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not update shop.', 'error');
     }
@@ -418,17 +419,27 @@ export const AdminScreen: React.FC<{
     }
   };
 
+  const pendingShopsCount = useMemo(() => shops.filter((s) => !s.isActive).length, [shops]);
+  const expiredShopsCount = useMemo(
+    () => shops.filter((s) => s.isActive && s.isExpired).length,
+    [shops]
+  );
+
   const filteredShops = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return shops;
-    return shops.filter(
-      (s) =>
+    return shops.filter((s) => {
+      if (shopStatusFilter === 'pending' && s.isActive) return false;
+      if (shopStatusFilter === 'active' && (!s.isActive || s.isExpired)) return false;
+      if (shopStatusFilter === 'expired' && !(s.isActive && s.isExpired)) return false;
+      if (!q) return true;
+      return (
         s.name.toLowerCase().includes(q) ||
         s.ownerName.toLowerCase().includes(q) ||
         s.ownerMobile.includes(q) ||
         s.address.toLowerCase().includes(q)
-    );
-  }, [shops, searchQuery]);
+      );
+    });
+  }, [shops, searchQuery, shopStatusFilter]);
 
   const activeCount = platformSummary?.activeShops ?? shops.filter((s) => s.isActive && !s.isExpired).length;
 
@@ -491,7 +502,7 @@ export const AdminScreen: React.FC<{
             {/* Platform Summary Across All Registered Shops */}
             <div className="bg-white rounded-3xl border border-black/10 p-5 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="flex items-center gap-6">
+                <div className="flex flex-wrap items-center gap-5 sm:gap-6">
                   <div>
                     <div className="text-xs font-semibold text-[#4B554E]">{t.totalShops}</div>
                     <div className="text-2xl font-extrabold font-mono tabular-nums text-[#111814]">
@@ -504,16 +515,44 @@ export const AdminScreen: React.FC<{
                       {activeCount}
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setShopStatusFilter(shopStatusFilter === 'pending' ? 'all' : 'pending')
+                    }
+                    className="text-left"
+                  >
+                    <div className="text-xs font-semibold text-[#B45309]">Pending Approval</div>
+                    <div
+                      className={`text-2xl font-extrabold font-mono tabular-nums ${
+                        pendingShopsCount > 0 ? 'text-[#D97706]' : 'text-[#4B554E]'
+                      }`}
+                    >
+                      {pendingShopsCount}
+                    </div>
+                  </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setCreateOpen(true)}
-                  className="min-h-[52px] px-5 rounded-xl bg-[#14532D] hover:bg-[#0F4022] text-white font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap"
-                >
-                  <Plus className="w-5 h-5" />
-                  <span>{t.createShop}</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void loadShops()}
+                    disabled={loading}
+                    title="Refresh shops"
+                    className="min-h-[52px] px-4 rounded-xl bg-[#F1F1EC] hover:bg-neutral-200 text-[#14532D] font-bold text-sm flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                    <span className="hidden sm:inline">Refresh</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCreateOpen(true)}
+                    className="min-h-[52px] px-5 rounded-xl bg-[#14532D] hover:bg-[#0F4022] text-white font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap"
+                  >
+                    <Plus className="w-5 h-5" />
+                    <span>{t.createShop}</span>
+                  </button>
+                </div>
               </div>
 
               {platformSummary && (
@@ -540,17 +579,46 @@ export const AdminScreen: React.FC<{
               )}
             </div>
 
-            {/* Search Registered Shops */}
-            <label className="relative block">
-              <Search className="w-4 h-4 text-[#4B554E] absolute left-4 top-1/2 -translate-y-1/2" />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={t.searchShopsPlaceholder}
-                className="w-full min-h-[48px] pl-11 pr-4 rounded-2xl bg-white border border-black/10 text-sm focus:outline-none focus:ring-2 focus:ring-[#14532D]"
-              />
-            </label>
+            {/* Search & Filter Registered Shops */}
+            <div className="space-y-2.5">
+              <label className="relative block">
+                <Search className="w-4 h-4 text-[#4B554E] absolute left-4 top-1/2 -translate-y-1/2" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={t.searchShopsPlaceholder}
+                  className="w-full min-h-[48px] pl-11 pr-4 rounded-2xl bg-white border border-black/10 text-sm focus:outline-none focus:ring-2 focus:ring-[#14532D]"
+                />
+              </label>
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {(
+                  [
+                    { id: 'all', label: `All (${shops.length})` },
+                    { id: 'pending', label: `Pending Approval (${pendingShopsCount})` },
+                    { id: 'active', label: `Active (${activeCount})` },
+                    { id: 'expired', label: `Expired (${expiredShopsCount})` },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setShopStatusFilter(f.id)}
+                    className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap border transition ${
+                      shopStatusFilter === f.id
+                        ? f.id === 'pending'
+                          ? 'bg-[#D97706] text-white border-[#D97706]'
+                          : 'bg-[#14532D] text-white border-[#14532D]'
+                        : f.id === 'pending' && pendingShopsCount > 0
+                          ? 'bg-amber-50 text-[#B45309] border-amber-300'
+                          : 'bg-white text-[#4B554E] border-black/10 hover:bg-[#F7F7F4]'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
             {loading && shops.length === 0 ? (
               <LoadingSkeleton rows={4} />
@@ -563,17 +631,24 @@ export const AdminScreen: React.FC<{
             ) : (
               <div className="space-y-3">
                 {filteredShops.map((s) => {
-                  const statusLabel = !s.isActive
-                    ? t.statusInactive
+                  const isPending = !s.isActive;
+                  const statusLabel = isPending
+                    ? 'Pending Approval'
                     : s.isExpired
                     ? t.statusExpired
                     : t.statusActive;
-                  const statusColor = !s.isActive || s.isExpired ? 'text-[#DC2626]' : 'text-[#15803D]';
+                  const statusColor = isPending
+                    ? 'text-[#B45309]'
+                    : s.isExpired
+                    ? 'text-[#DC2626]'
+                    : 'text-[#15803D]';
 
                   return (
                     <div
                       key={s.id}
-                      className="bg-white rounded-2xl border border-black/10 p-4 sm:p-5 space-y-3"
+                      className={`bg-white rounded-2xl border p-4 sm:p-5 space-y-3 ${
+                        isPending ? 'border-amber-300 bg-amber-50/20' : 'border-black/10'
+                      }`}
                     >
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="space-y-1 min-w-0">
@@ -669,7 +744,7 @@ export const AdminScreen: React.FC<{
                             ) : (
                               <>
                                 <PlayCircle className="w-4 h-4" />
-                                <span>{t.activateShop}</span>
+                                <span>Approve &amp; Activate</span>
                               </>
                             )}
                           </button>

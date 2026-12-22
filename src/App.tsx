@@ -179,6 +179,9 @@ export default function App() {
             (cachedAuth?.user?.role === 'admin' || isBootstrapAdminUser(cloudUser) ? 'admin' : 'shop');
           const resolved = await resolveCloudSession(cloudUser, { preferMode });
           if (resolved.blockedReason) {
+            await signOutCloud().catch(() => {});
+            await clearCachedAuthSession().catch(() => {});
+            syncEngine.clearShop();
             setBlockedReason(resolved.blockedReason);
             setUser(null);
             setShop(null);
