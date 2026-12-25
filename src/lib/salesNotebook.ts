@@ -26,6 +26,32 @@ export interface SalesNotebookEntry {
   note: string;
   nptDate: string;
   createdAt: string;
+  /** Optional batch ID shared by multiple items saved together for one customer */
+  groupId?: string;
+  /** Number of items saved together in this customer batch */
+  groupSize?: number;
+}
+
+export interface NotebookDraftItemInput {
+  productId: number | null;
+  productName: string;
+  company?: string;
+  unit?: string;
+  qty: number;
+  listedUnitPricePaisa: number | null;
+  costUnitPricePaisa: number | null;
+  soldTotalPaisa: number;
+}
+
+export interface NotebookDisplayGroup {
+  key: string;
+  groupId: string | null;
+  entries: SalesNotebookEntry[];
+  summary: NotebookSummary;
+  paymentType: PaymentType;
+  note: string;
+  nptDate: string;
+  createdAt: string;
 }
 
 export interface NotebookComputedMetrics {
@@ -154,6 +180,44 @@ export function computeNotebookMetrics(params: {
   };
 }
 
+function createUniqueId(prefix: string): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? `${prefix}_${crypto.randomUUID()}`
+    : `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/**
+ * Proportionally distribute a lump-sum customer payment across multiple items
+ * using integer paisa math so the allocated parts always sum exactly to targetTotalPaisa.
+ */
+export function allocateTotalPaisa(weights: number[], targetTotalPaisa: number): number[] {
+  const count = weights.length;
+  if (count === 0) return [];
+  const target = Math.max(0, Math.round(targetTotalPaisa));
+  if (count === 1) return [target];
+
+  const safeWeights = weights.map((w) => (Number.isFinite(w) && w > 0 ? w : 0));
+  const weightSum = safeWeights.reduce((acc, w) => acc + w, 0);
+  const effectiveWeights = weightSum > 0 ? safeWeights : safeWeights.map(() => 1);
+  const totalWeight = effectiveWeights.reduce((acc, w) => acc + w, 0);
+
+  const exactShares = effectiveWeights.map((w) => (w / totalWeight) * target);
+  const floors = exactShares.map((s) => Math.floor(s));
+  let remainder = target - floors.reduce((acc, v) => acc + v, 0);
+
+  // Distribute remaining paisa to items with largest fractional part
+  const order = exactShares
+    .map((s, idx) => ({ idx, frac: s - Math.floor(s) }))
+    .sort((a, b) => b.frac - a.frac || a.idx - b.idx);
+
+  for (let i = 0; i < order.length && remainder > 0; i += 1) {
+    floors[order[i].idx] += 1;
+    remainder -= 1;
+  }
+
+  return floors;
+}
+
 export function addNotebookEntry(params: {
   shopId: number;
   productId: number | null;
@@ -168,45 +232,113 @@ export function addNotebookEntry(params: {
   note?: string;
   nptDate?: string;
 }): SalesNotebookEntry {
-  const safeQty = Number((params.qty > 0 ? params.qty : 1).toFixed(3));
-  const metrics = computeNotebookMetrics({
-    qty: safeQty,
-    soldTotalPaisa: params.soldTotalPaisa,
-    listedUnitPricePaisa: params.listedUnitPricePaisa,
-    costUnitPricePaisa: params.costUnitPricePaisa,
+  const [created] = addNotebookEntriesBatch({
+    shopId: params.shopId,
+    items: [
+      {
+        productId: params.productId,
+        productName: params.productName,
+        company: params.company,
+        unit: params.unit,
+        qty: params.qty,
+        listedUnitPricePaisa: params.listedUnitPricePaisa,
+        costUnitPricePaisa: params.costUnitPricePaisa,
+        soldTotalPaisa: params.soldTotalPaisa,
+      },
+    ],
+    paymentType: params.paymentType,
+    note: params.note,
+    nptDate: params.nptDate,
+  });
+  return created;
+}
+
+/**
+ * Save one or multiple items atomically as a single customer sale batch.
+ * When saving 2+ items, they share a groupId so they render grouped together.
+ * If overrideTotalPaisa is provided, the lump-sum total is proportionally distributed.
+ */
+export function addNotebookEntriesBatch(params: {
+  shopId: number;
+  items: NotebookDraftItemInput[];
+  overrideTotalPaisa?: number | null;
+  paymentType: PaymentType;
+  note?: string;
+  nptDate?: string;
+}): SalesNotebookEntry[] {
+  if (params.items.length === 0) return [];
+
+  const nowMs = Date.now();
+  const nptDate = params.nptDate ?? getNptDateString();
+  const cleanNote = (params.note || '').trim();
+  const isBatch = params.items.length >= 2;
+  const groupId = isBatch ? createUniqueId('nbg') : undefined;
+
+  // Determine per-item soldTotalPaisa (respect optional lump-sum override)
+  const weights = params.items.map((item) => {
+    if (item.soldTotalPaisa > 0) return item.soldTotalPaisa;
+    if (item.listedUnitPricePaisa !== null && item.listedUnitPricePaisa > 0) {
+      return Math.round((item.qty > 0 ? item.qty : 1) * item.listedUnitPricePaisa);
+    }
+    return 0;
   });
 
-  const now = new Date().toISOString();
-  const id =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? `nb_${crypto.randomUUID()}`
-      : `nb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const hasOverride =
+    params.overrideTotalPaisa !== null &&
+    params.overrideTotalPaisa !== undefined &&
+    Number.isFinite(params.overrideTotalPaisa) &&
+    params.overrideTotalPaisa >= 0;
 
-  const entry: SalesNotebookEntry = {
-    id,
-    shopId: params.shopId,
-    productId: params.productId,
-    productName: params.productName.trim(),
-    company: (params.company || '').trim(),
-    unit: (params.unit || 'piece').trim(),
-    qty: safeQty,
-    listedUnitPricePaisa: params.listedUnitPricePaisa,
-    costUnitPricePaisa: params.costUnitPricePaisa,
-    listedTotalPaisa: metrics.listedTotalPaisa,
-    costTotalPaisa: metrics.costTotalPaisa,
-    soldTotalPaisa: metrics.soldTotalPaisa,
-    profitPaisa: metrics.profitPaisa,
-    shortfallPaisa: metrics.shortfallPaisa,
-    extraPaisa: metrics.extraPaisa,
-    paymentType: params.paymentType,
-    note: (params.note || '').trim(),
-    nptDate: params.nptDate ?? getNptDateString(),
-    createdAt: now,
-  };
+  const allocatedSold = hasOverride
+    ? allocateTotalPaisa(weights, params.overrideTotalPaisa as number)
+    : params.items.map((item) => Math.max(0, Math.round(item.soldTotalPaisa)));
+
+  const createdEntries: SalesNotebookEntry[] = params.items.map((item, idx) => {
+    const safeQty = Number((item.qty > 0 ? item.qty : 1).toFixed(3));
+    const soldTotalPaisa = allocatedSold[idx];
+    const metrics = computeNotebookMetrics({
+      qty: safeQty,
+      soldTotalPaisa,
+      listedUnitPricePaisa: item.listedUnitPricePaisa,
+      costUnitPricePaisa: item.costUnitPricePaisa,
+    });
+
+    // Stagger timestamps by 1ms reversed so item order inside the group stays stable
+    const createdAt = new Date(nowMs + (params.items.length - idx)).toISOString();
+
+    const entry: SalesNotebookEntry = {
+      id: createUniqueId('nb'),
+      shopId: params.shopId,
+      productId: item.productId,
+      productName: item.productName.trim(),
+      company: (item.company || '').trim(),
+      unit: (item.unit || 'piece').trim(),
+      qty: safeQty,
+      listedUnitPricePaisa: item.listedUnitPricePaisa,
+      costUnitPricePaisa: item.costUnitPricePaisa,
+      listedTotalPaisa: metrics.listedTotalPaisa,
+      costTotalPaisa: metrics.costTotalPaisa,
+      soldTotalPaisa: metrics.soldTotalPaisa,
+      profitPaisa: metrics.profitPaisa,
+      shortfallPaisa: metrics.shortfallPaisa,
+      extraPaisa: metrics.extraPaisa,
+      paymentType: params.paymentType,
+      note: cleanNote,
+      nptDate,
+      createdAt,
+    };
+
+    if (groupId) {
+      entry.groupId = groupId;
+      entry.groupSize = params.items.length;
+    }
+
+    return entry;
+  });
 
   const current = readNotebookEntries(params.shopId);
-  writeNotebookEntries(params.shopId, [entry, ...current]);
-  return entry;
+  writeNotebookEntries(params.shopId, [...createdEntries, ...current]);
+  return createdEntries;
 }
 
 export function deleteNotebookEntry(shopId: number, entryId: string): void {
@@ -215,6 +347,49 @@ export function deleteNotebookEntry(shopId: number, entryId: string): void {
     shopId,
     current.filter((e) => e.id !== entryId)
   );
+}
+
+export function deleteNotebookGroup(shopId: number, groupId: string): void {
+  const current = readNotebookEntries(shopId);
+  writeNotebookEntries(
+    shopId,
+    current.filter((e) => e.groupId !== groupId)
+  );
+}
+
+/**
+ * Group consecutive/matching multi-item entries sharing the same groupId
+ * while keeping single-item entries standalone.
+ */
+export function groupNotebookEntries(entries: SalesNotebookEntry[]): NotebookDisplayGroup[] {
+  const groupMap = new Map<string, SalesNotebookEntry[]>();
+  const orderedKeys: string[] = [];
+
+  for (const e of entries) {
+    const key = e.groupId ? `g:${e.groupId}` : `s:${e.id}`;
+    const existing = groupMap.get(key);
+    if (existing) {
+      existing.push(e);
+    } else {
+      groupMap.set(key, [e]);
+      orderedKeys.push(key);
+    }
+  }
+
+  return orderedKeys.map((key) => {
+    const groupEntries = groupMap.get(key) ?? [];
+    const first = groupEntries[0];
+    return {
+      key,
+      groupId: groupEntries.length >= 2 && first?.groupId ? first.groupId : null,
+      entries: groupEntries,
+      summary: summarizeNotebookEntries(groupEntries),
+      paymentType: first.paymentType,
+      note: first.note,
+      nptDate: first.nptDate,
+      createdAt: first.createdAt,
+    };
+  });
 }
 
 export function summarizeNotebookEntries(entries: SalesNotebookEntry[]): NotebookSummary {

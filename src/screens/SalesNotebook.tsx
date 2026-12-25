@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BookOpenText,
   Calendar,
   Check,
+  Layers,
   MessageCircle,
   Minus,
   NotebookPen,
@@ -19,13 +20,18 @@ import type { ProductDTO, ShopDTO } from '../lib/api';
 import { getTranslations } from '../lib/i18n';
 import { formatNPR, paisaToRupeesNumber, rupeesToPaisa } from '../lib/money';
 import {
-  addNotebookEntry,
+  addNotebookEntriesBatch,
+  allocateTotalPaisa,
   buildNotebookWhatsAppText,
   computeNotebookMetrics,
   deleteNotebookEntry,
+  deleteNotebookGroup,
+  groupNotebookEntries,
   matchProductByName,
   summarizeNotebookEntries,
   useSalesNotebook,
+  type NotebookDisplayGroup,
+  type NotebookDraftItemInput,
   type SalesNotebookEntry,
 } from '../lib/salesNotebook';
 import { formatNptShortDate, formatNptTimeOnly, getNptDateString } from '../lib/timezone';
@@ -168,11 +174,197 @@ const NotebookEntryRow: React.FC<{
   );
 };
 
+interface DraftItemRow extends NotebookDraftItemInput {
+  draftId: string;
+  soldText: string;
+}
+
+const NotebookGroupCard: React.FC<{
+  group: NotebookDisplayGroup;
+  lang: Language;
+  showDate?: boolean;
+  onDeleteEntry: (id: string) => void;
+  onDeleteGroup: (groupId: string) => void;
+}> = ({ group, lang, showDate = false, onDeleteEntry, onDeleteGroup }) => {
+  const t = getTranslations(lang);
+  const [confirmingGroup, setConfirmingGroup] = useState(false);
+
+  if (!group.groupId || group.entries.length < 2) {
+    return (
+      <NotebookEntryRow
+        entry={group.entries[0]}
+        lang={lang}
+        showDate={showDate}
+        onDelete={onDeleteEntry}
+      />
+    );
+  }
+
+  const s = group.summary;
+
+  return (
+    <div
+      data-testid="notebook-group-card"
+      className="border-b border-emerald-900/15 last:border-b-0 bg-emerald-50/25"
+    >
+      {/* Group Header */}
+      <div className="px-4 py-2.5 flex items-start justify-between gap-3 bg-emerald-50/70 border-b border-emerald-900/10">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-[#14532D] text-white whitespace-nowrap">
+              <Layers className="w-3 h-3" />
+              {group.entries.length} {t.notebookGroupBadge}
+            </span>
+            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white border border-black/10 text-[#4B554E]">
+              {group.paymentType}
+            </span>
+            <span className="text-[11px] text-[#4B554E]">
+              {showDate ? `${formatNptShortDate(group.nptDate)} · ` : ''}
+              {formatNptTimeOnly(group.createdAt)}
+            </span>
+            {group.note && (
+              <span className="text-[11px] italic text-[#111814]/80 truncate">
+                · “{group.note}”
+              </span>
+            )}
+          </div>
+
+          <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono tabular-nums">
+            {s.profitKnownCount > 0 && (
+              <span
+                className={`inline-flex items-center gap-1 font-bold px-1.5 py-0.5 rounded-md ${
+                  s.totalProfitPaisa >= 0
+                    ? 'bg-white text-[#15803D] border border-emerald-200'
+                    : 'bg-red-50 text-[#DC2626] border border-red-200'
+                }`}
+              >
+                {s.totalProfitPaisa >= 0 ? (
+                  <TrendingUp className="w-3 h-3" />
+                ) : (
+                  <TrendingDown className="w-3 h-3" />
+                )}
+                {s.totalProfitPaisa >= 0 ? t.notebookProfitLabel : t.notebookLossLabel}:{' '}
+                {s.totalProfitPaisa >= 0 ? '+' : ''}
+                {formatNPR(s.totalProfitPaisa)}
+              </span>
+            )}
+            {s.totalShortfallPaisa > 0 && (
+              <span className="inline-flex items-center gap-1 font-bold px-1.5 py-0.5 rounded-md bg-amber-50 text-[#B45309] border border-amber-200">
+                {t.notebookShortfallLabel}: {formatNPR(s.totalShortfallPaisa)}
+              </span>
+            )}
+            {s.totalExtraPaisa > 0 && (
+              <span className="inline-flex items-center gap-1 font-bold px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200">
+                {t.notebookExtraLabel}: +{formatNPR(s.totalExtraPaisa)}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="shrink-0 flex flex-col items-end gap-1">
+          <div className="font-extrabold font-mono tabular-nums text-base text-[#14532D] whitespace-nowrap">
+            {formatNPR(s.totalSoldPaisa)}
+          </div>
+          {confirmingGroup ? (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteGroup(group.groupId!);
+                  setConfirmingGroup(false);
+                }}
+                aria-label="Confirm delete group"
+                className="min-h-[26px] px-2 rounded-lg bg-[#DC2626] text-white text-[11px] font-bold"
+              >
+                <Check className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmingGroup(false)}
+                className="min-h-[26px] px-2 rounded-lg bg-black/10 text-[#111814] text-[11px] font-bold"
+              >
+                ×
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmingGroup(true)}
+              aria-label="Delete group"
+              className="min-h-[26px] min-w-[26px] rounded-lg text-[#4B554E] hover:text-[#DC2626] hover:bg-red-50 flex items-center justify-center transition"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Individual items inside the group */}
+      <div className="pl-3 sm:pl-4 bg-white/40">
+        {group.entries.map((entry) => (
+          <div
+            key={entry.id}
+            data-testid="notebook-entry-row"
+            className="px-3 py-2 flex items-center justify-between gap-2 border-b border-emerald-900/8 last:border-b-0 text-sm"
+          >
+            <div className="min-w-0 flex-1 pl-2.5 border-l-2 border-rose-300/70">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="font-bold text-[#111814] truncate">{entry.productName}</span>
+                {entry.company && (
+                  <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-emerald-50 text-[#14532D] border border-emerald-200/70">
+                    {entry.company}
+                  </span>
+                )}
+                <span className="text-[11px] font-semibold text-[#4B554E] tabular-nums">
+                  {entry.qty} {entry.unit}
+                </span>
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-[#4B554E]">
+                {entry.listedTotalPaisa !== null && (
+                  <span>
+                    {t.notebookListedTotalLabel}: {formatNPR(entry.listedTotalPaisa)}
+                  </span>
+                )}
+                {entry.profitPaisa !== null && (
+                  <span
+                    className={`font-bold ${
+                      entry.profitPaisa >= 0 ? 'text-[#15803D]' : 'text-[#DC2626]'
+                    }`}
+                  >
+                    {entry.profitPaisa >= 0 ? '+' : ''}
+                    {formatNPR(entry.profitPaisa)}
+                  </span>
+                )}
+                {entry.shortfallPaisa > 0 && (
+                  <span className="font-bold text-[#B45309]">
+                    {t.notebookShortfallLabel}: {formatNPR(entry.shortfallPaisa)}
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="shrink-0 flex items-center gap-1.5">
+              <span className="font-bold font-mono tabular-nums text-sm text-[#111814] whitespace-nowrap">
+                {formatNPR(entry.soldTotalPaisa)}
+              </span>
+              <button
+                type="button"
+                onClick={() => onDeleteEntry(entry.id)}
+                aria-label="Delete item"
+                className="min-h-[26px] min-w-[26px] rounded-lg text-[#4B554E]/70 hover:text-[#DC2626] hover:bg-red-50 flex items-center justify-center transition"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
 /**
  * Quick Sales Notebook Writer (embedded inside SellScreen as a mode tab).
- * Lets the shopkeeper type a product name + sold amount directly without hunting through cards,
- * automatically computes profit and shortfall ("kam paisa aaya") against the product list,
- * and saves straight to the Sales Notebook.
+ * Supports both fast 1-item saving AND multi-item customer baskets (with optional lump-sum total).
  */
 export const SalesNotebookWriter: React.FC<{
   lang: Language;
@@ -188,9 +380,12 @@ export const SalesNotebookWriter: React.FC<{
     () => allEntries.filter((e) => e.nptDate === todayNpt),
     [allEntries, todayNpt]
   );
+  const todayGroups = useMemo(() => groupNotebookEntries(todayEntries), [todayEntries]);
   const todaySummary = useMemo(() => summarizeNotebookEntries(todayEntries), [todayEntries]);
 
   const activeProducts = useMemo(() => products.filter((p) => p.isActive !== false), [products]);
+  const itemInputRef = useRef<HTMLInputElement | null>(null);
+  const soldInputRef = useRef<HTMLInputElement | null>(null);
 
   const [itemName, setItemName] = useState('');
   const [selectedProductId, setSelectedProductId] = useState<number | null>(null);
@@ -200,6 +395,10 @@ export const SalesNotebookWriter: React.FC<{
   const [manualCost, setManualCost] = useState('');
   const [paymentType, setPaymentType] = useState<PaymentType>('Cash');
   const [note, setNote] = useState('');
+
+  // Multi-item basket state
+  const [draftItems, setDraftItems] = useState<DraftItemRow[]>([]);
+  const [bundleTotalInput, setBundleTotalInput] = useState('');
 
   const matchedProduct = useMemo(() => {
     if (selectedProductId !== null) {
@@ -229,7 +428,8 @@ export const SalesNotebookWriter: React.FC<{
     return Number.isFinite(n) && n > 0 ? n : 1;
   }, [qty]);
 
-  const hasSoldInput = soldAmount.trim() !== '' && Number.isFinite(Number(soldAmount)) && Number(soldAmount) >= 0;
+  const hasSoldInput =
+    soldAmount.trim() !== '' && Number.isFinite(Number(soldAmount)) && Number(soldAmount) >= 0;
   const soldTotalPaisa = hasSoldInput ? rupeesToPaisa(Number(soldAmount)) : 0;
 
   const costUnitPricePaisa = useMemo(() => {
@@ -253,6 +453,100 @@ export const SalesNotebookWriter: React.FC<{
     [parsedQty, soldTotalPaisa, listedUnitPricePaisa, costUnitPricePaisa]
   );
 
+  // Live preview of combined multi-item basket (respects optional lump-sum override)
+  const hasBundleOverride =
+    bundleTotalInput.trim() !== '' &&
+    Number.isFinite(Number(bundleTotalInput)) &&
+    Number(bundleTotalInput) >= 0;
+  const bundleOverridePaisa = hasBundleOverride ? rupeesToPaisa(Number(bundleTotalInput)) : null;
+
+  const draftSummary = useMemo(() => {
+    if (draftItems.length === 0) return null;
+    const weights = draftItems.map((item) => {
+      if (item.soldTotalPaisa > 0) return item.soldTotalPaisa;
+      if (item.listedUnitPricePaisa !== null && item.listedUnitPricePaisa > 0) {
+        return Math.round(item.qty * item.listedUnitPricePaisa);
+      }
+      return 0;
+    });
+    const allocated =
+      bundleOverridePaisa !== null
+        ? allocateTotalPaisa(weights, bundleOverridePaisa)
+        : draftItems.map((item) => item.soldTotalPaisa);
+
+    let totalSoldPaisa = 0;
+    let totalListedPaisa = 0;
+    let listedCount = 0;
+    let totalCostPaisa = 0;
+    let profitKnownCount = 0;
+    let totalProfitPaisa = 0;
+    let totalShortfallPaisa = 0;
+    let totalExtraPaisa = 0;
+
+    draftItems.forEach((item, idx) => {
+      const m = computeNotebookMetrics({
+        qty: item.qty,
+        soldTotalPaisa: allocated[idx],
+        listedUnitPricePaisa: item.listedUnitPricePaisa,
+        costUnitPricePaisa: item.costUnitPricePaisa,
+      });
+      totalSoldPaisa += m.soldTotalPaisa;
+      if (m.listedTotalPaisa !== null) {
+        totalListedPaisa += m.listedTotalPaisa;
+        listedCount += 1;
+      }
+      if (m.costTotalPaisa !== null) {
+        totalCostPaisa += m.costTotalPaisa;
+      }
+      if (m.profitPaisa !== null) {
+        totalProfitPaisa += m.profitPaisa;
+        profitKnownCount += 1;
+      }
+      totalShortfallPaisa += m.shortfallPaisa;
+      totalExtraPaisa += m.extraPaisa;
+    });
+
+    return {
+      count: draftItems.length,
+      sumOfItemsPaisa: draftItems.reduce((acc, i) => acc + i.soldTotalPaisa, 0),
+      totalSoldPaisa,
+      totalListedPaisa,
+      listedCount,
+      totalCostPaisa,
+      profitKnownCount,
+      totalProfitPaisa,
+      totalShortfallPaisa,
+      totalExtraPaisa,
+    };
+  }, [draftItems, bundleOverridePaisa]);
+
+  const resetItemInputs = () => {
+    setItemName('');
+    setSelectedProductId(null);
+    setQty('1');
+    setSoldAmount('');
+    setManualCost('');
+    setShowSuggestions(false);
+  };
+
+  const buildCurrentDraftItem = (): DraftItemRow | null => {
+    const cleanName = itemName.trim();
+    if (!cleanName || !hasSoldInput) return null;
+    const draftId = `dr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    return {
+      draftId,
+      productId: matchedProduct?.id ?? null,
+      productName: matchedProduct?.name ?? cleanName,
+      company: matchedProduct?.company ?? '',
+      unit: matchedProduct?.unit ?? 'piece',
+      qty: Number((parsedQty > 0 ? parsedQty : 1).toFixed(3)),
+      listedUnitPricePaisa,
+      costUnitPricePaisa,
+      soldTotalPaisa,
+      soldText: soldAmount.trim(),
+    };
+  };
+
   const handleSelectProduct = (p: ProductDTO) => {
     setItemName(p.name);
     setSelectedProductId(p.id);
@@ -261,13 +555,13 @@ export const SalesNotebookWriter: React.FC<{
     const safeQty = Number.isFinite(currentQty) && currentQty > 0 ? currentQty : 1;
     setSoldAmount(String(paisaToRupeesNumber(Math.round(safeQty * p.sellPricePaisa))));
     setManualCost('');
+    window.setTimeout(() => soldInputRef.current?.focus(), 0);
   };
 
   const handleQtyChange = (nextRaw: string) => {
     setQty(nextRaw);
     const n = Number(nextRaw);
     if (matchedProduct && Number.isFinite(n) && n > 0) {
-      // Only auto-update sold amount if it still matched the old listed total
       const oldListed = Math.round(parsedQty * matchedProduct.sellPricePaisa);
       if (!soldAmount.trim() || rupeesToPaisa(Number(soldAmount)) === oldListed) {
         setSoldAmount(String(paisaToRupeesNumber(Math.round(n * matchedProduct.sellPricePaisa))));
@@ -275,11 +569,14 @@ export const SalesNotebookWriter: React.FC<{
     }
   };
 
-  const handleSave = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleAddToList = () => {
     const cleanName = itemName.trim();
     if (!cleanName) {
-      onNotify(lang === 'ne' ? 'कृपया सामानको नाम लेख्नुहोस्।' : 'Please enter item name.', 'error');
+      onNotify(
+        lang === 'ne' ? 'कृपया सामानको नाम लेख्नुहोस्।' : 'Please enter item name.',
+        'error'
+      );
+      itemInputRef.current?.focus();
       return;
     }
     if (!hasSoldInput) {
@@ -287,39 +584,136 @@ export const SalesNotebookWriter: React.FC<{
         lang === 'ne' ? 'कृपया कतिमा बिक्री भयो लेख्नुहोस्।' : 'Please enter the sold amount.',
         'error'
       );
+      soldInputRef.current?.focus();
       return;
     }
 
-    const saved = addNotebookEntry({
+    const row = buildCurrentDraftItem();
+    if (!row) return;
+    setDraftItems((prev) => [...prev, row]);
+    resetItemInputs();
+    onNotify(`${t.notebookItemAddedToast} ${row.productName}`);
+    window.setTimeout(() => itemInputRef.current?.focus(), 0);
+  };
+
+  const handleDraftQtyChange = (draftId: string, nextQty: number) => {
+    const safeQty = Math.max(0.01, Number(nextQty.toFixed(3)));
+    setDraftItems((prev) =>
+      prev.map((row) => {
+        if (row.draftId !== draftId) return row;
+        let nextSoldPaisa = row.soldTotalPaisa;
+        let nextSoldText = row.soldText;
+        if (row.listedUnitPricePaisa !== null) {
+          const oldListed = Math.round(row.qty * row.listedUnitPricePaisa);
+          if (row.soldTotalPaisa === oldListed) {
+            nextSoldPaisa = Math.round(safeQty * row.listedUnitPricePaisa);
+            nextSoldText = String(paisaToRupeesNumber(nextSoldPaisa));
+          }
+        }
+        return { ...row, qty: safeQty, soldTotalPaisa: nextSoldPaisa, soldText: nextSoldText };
+      })
+    );
+  };
+
+  const handleDraftSoldChange = (draftId: string, rawText: string) => {
+    const n = Number(rawText);
+    const valid = rawText.trim() !== '' && Number.isFinite(n) && n >= 0;
+    setDraftItems((prev) =>
+      prev.map((row) =>
+        row.draftId === draftId
+          ? { ...row, soldText: rawText, soldTotalPaisa: valid ? rupeesToPaisa(n) : 0 }
+          : row
+      )
+    );
+  };
+
+  const handleRemoveDraftItem = (draftId: string) => {
+    setDraftItems((prev) => {
+      const next = prev.filter((r) => r.draftId !== draftId);
+      if (next.length === 0) setBundleTotalInput('');
+      return next;
+    });
+  };
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    const hasTypedName = itemName.trim().length > 0;
+
+    // Prevent silently dropping a half-filled current item
+    if (hasTypedName && !hasSoldInput) {
+      onNotify(
+        draftItems.length > 0
+          ? t.notebookMissingSoldForCurrent
+          : lang === 'ne'
+            ? 'कृपया कतिमा बिक्री भयो लेख्नुहोस्।'
+            : 'Please enter the sold amount.',
+        'error'
+      );
+      soldInputRef.current?.focus();
+      return;
+    }
+
+    const itemsToSave: NotebookDraftItemInput[] = draftItems.map((row) => ({
+      productId: row.productId,
+      productName: row.productName,
+      company: row.company,
+      unit: row.unit,
+      qty: row.qty,
+      listedUnitPricePaisa: row.listedUnitPricePaisa,
+      costUnitPricePaisa: row.costUnitPricePaisa,
+      soldTotalPaisa: row.soldTotalPaisa,
+    }));
+
+    const currentItem = buildCurrentDraftItem();
+    if (currentItem) {
+      itemsToSave.push({
+        productId: currentItem.productId,
+        productName: currentItem.productName,
+        company: currentItem.company,
+        unit: currentItem.unit,
+        qty: currentItem.qty,
+        listedUnitPricePaisa: currentItem.listedUnitPricePaisa,
+        costUnitPricePaisa: currentItem.costUnitPricePaisa,
+        soldTotalPaisa: currentItem.soldTotalPaisa,
+      });
+    }
+
+    if (itemsToSave.length === 0) {
+      onNotify(
+        lang === 'ne' ? 'कृपया सामानको नाम लेख्नुहोस्।' : 'Please enter item name.',
+        'error'
+      );
+      itemInputRef.current?.focus();
+      return;
+    }
+
+    const saved = addNotebookEntriesBatch({
       shopId: shop.id,
-      productId: matchedProduct?.id ?? null,
-      productName: matchedProduct?.name ?? cleanName,
-      company: matchedProduct?.company ?? '',
-      unit: matchedProduct?.unit ?? 'piece',
-      qty: parsedQty,
-      listedUnitPricePaisa,
-      costUnitPricePaisa,
-      soldTotalPaisa,
+      items: itemsToSave,
+      overrideTotalPaisa: itemsToSave.length >= 2 ? bundleOverridePaisa : null,
       paymentType,
       note,
       nptDate: todayNpt,
     });
 
-    setItemName('');
-    setSelectedProductId(null);
-    setQty('1');
-    setSoldAmount('');
-    setManualCost('');
+    resetItemInputs();
+    setDraftItems([]);
+    setBundleTotalInput('');
     setPaymentType('Cash');
     setNote('');
-    setShowSuggestions(false);
 
-    const bits = [`${t.notebookSavedToast} ${formatNPR(saved.soldTotalPaisa)}`];
-    if (saved.profitPaisa !== null) {
-      bits.push(`${saved.profitPaisa >= 0 ? '+' : ''}${formatNPR(saved.profitPaisa)}`);
+    const batchSummary = summarizeNotebookEntries(saved);
+    const bits =
+      saved.length >= 2
+        ? [`${saved.length} ${t.notebookSavedBatchToast} ${formatNPR(batchSummary.totalSoldPaisa)}`]
+        : [`${t.notebookSavedToast} ${formatNPR(batchSummary.totalSoldPaisa)}`];
+    if (batchSummary.profitKnownCount > 0) {
+      bits.push(
+        `${batchSummary.totalProfitPaisa >= 0 ? '+' : ''}${formatNPR(batchSummary.totalProfitPaisa)}`
+      );
     }
-    if (saved.shortfallPaisa > 0) {
-      bits.push(`${t.notebookShortfallLabel}: ${formatNPR(saved.shortfallPaisa)}`);
+    if (batchSummary.totalShortfallPaisa > 0) {
+      bits.push(`${t.notebookShortfallLabel}: ${formatNPR(batchSummary.totalShortfallPaisa)}`);
     }
     onNotify(bits.join(' · '));
   };
@@ -329,12 +723,20 @@ export const SalesNotebookWriter: React.FC<{
     onNotify(t.notebookDeletedToast);
   };
 
+  const handleDeleteGroup = (groupId: string) => {
+    deleteNotebookGroup(shop.id, groupId);
+    onNotify(t.notebookDeletedToast);
+  };
+
   const paymentLabels: Record<PaymentType, string> = {
     Cash: t.cash,
     eSewa: t.esewa,
     Khalti: t.khalti,
     Udhaar: t.udhaar,
   };
+
+  const totalPendingCount =
+    draftItems.length + (itemName.trim().length > 0 && hasSoldInput ? 1 : 0);
 
   return (
     <div className="space-y-4">
@@ -387,6 +789,7 @@ export const SalesNotebookWriter: React.FC<{
             <div className="relative">
               <Search className="w-4 h-4 text-[#4B554E] absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
+                ref={itemInputRef}
                 id="nb-item-name"
                 data-testid="notebook-item-input"
                 type="text"
@@ -502,6 +905,7 @@ export const SalesNotebookWriter: React.FC<{
                 {t.notebookSoldPriceLabel} *
               </label>
               <input
+                ref={soldInputRef}
                 id="nb-sold-amount"
                 data-testid="notebook-sold-input"
                 type="number"
@@ -595,6 +999,231 @@ export const SalesNotebookWriter: React.FC<{
             </div>
           )}
 
+          {/* Add Item to Multi-Item List Button */}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              data-testid="notebook-add-to-list-btn"
+              onClick={handleAddToList}
+              className="w-full sm:w-auto min-h-[44px] px-4 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-[#14532D]/30 text-[#14532D] font-extrabold text-sm flex items-center justify-center gap-1.5 active:scale-[0.98] transition"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{t.notebookAddItemBtn}</span>
+            </button>
+          </div>
+
+          {/* Multi-Item Customer Basket */}
+          {draftItems.length > 0 && draftSummary && (
+            <div
+              data-testid="notebook-draft-list"
+              className="rounded-2xl border-2 border-[#14532D]/25 bg-white overflow-hidden shadow-xs"
+            >
+              <div className="px-3.5 py-2.5 bg-emerald-50/90 border-b border-emerald-900/10 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#14532D]">
+                  <Layers className="w-4 h-4" />
+                  <span>
+                    {t.notebookDraftListTitle} ({draftSummary.count})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraftItems([]);
+                    setBundleTotalInput('');
+                  }}
+                  className="text-[11px] font-bold text-[#DC2626] hover:underline"
+                >
+                  {t.notebookClearDraft}
+                </button>
+              </div>
+
+              <div className="divide-y divide-emerald-900/10">
+                {draftItems.map((row) => {
+                  const rowMetrics = computeNotebookMetrics({
+                    qty: row.qty,
+                    soldTotalPaisa: row.soldTotalPaisa,
+                    listedUnitPricePaisa: row.listedUnitPricePaisa,
+                    costUnitPricePaisa: row.costUnitPricePaisa,
+                  });
+                  return (
+                    <div
+                      key={row.draftId}
+                      data-testid="notebook-draft-row"
+                      className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-sm text-[#111814] leading-snug">
+                            {row.productName}
+                          </span>
+                          {row.company && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-[#14532D] border border-emerald-200/70">
+                              {row.company}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums">
+                          {rowMetrics.listedTotalPaisa !== null && (
+                            <span className="text-[#4B554E]">
+                              List: {formatNPR(rowMetrics.listedTotalPaisa)}
+                            </span>
+                          )}
+                          {rowMetrics.profitPaisa !== null && (
+                            <span
+                              className={`font-bold ${
+                                rowMetrics.profitPaisa >= 0 ? 'text-[#15803D]' : 'text-[#DC2626]'
+                              }`}
+                            >
+                              {rowMetrics.profitPaisa >= 0 ? '+' : ''}
+                              {formatNPR(rowMetrics.profitPaisa)}
+                            </span>
+                          )}
+                          {rowMetrics.shortfallPaisa > 0 && (
+                            <span className="font-bold text-[#B45309]">
+                              {t.notebookShortfallLabel}: {formatNPR(rowMetrics.shortfallPaisa)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleDraftQtyChange(row.draftId, row.qty - 1)}
+                          aria-label="Decrease item quantity"
+                          className="min-h-[34px] min-w-[30px] rounded-lg bg-[#F7F7F2] border border-black/10 flex items-center justify-center text-[#111814]"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="min-w-[30px] text-center text-xs font-mono font-bold tabular-nums text-[#111814]">
+                          {row.qty}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleDraftQtyChange(row.draftId, row.qty + 1)}
+                          aria-label="Increase item quantity"
+                          className="min-h-[34px] min-w-[30px] rounded-lg bg-[#F7F7F2] border border-black/10 flex items-center justify-center text-[#111814]"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          aria-label={`Sold price for ${row.productName}`}
+                          value={row.soldText}
+                          onChange={(e) => handleDraftSoldChange(row.draftId, e.target.value)}
+                          className="w-24 min-h-[34px] px-2 rounded-lg bg-white border border-black/15 text-right font-mono font-bold tabular-nums text-xs text-[#14532D] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
+                        />
+
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveDraftItem(row.draftId)}
+                          aria-label={`Remove ${row.productName}`}
+                          className="min-h-[34px] min-w-[30px] rounded-lg text-[#4B554E] hover:text-[#DC2626] hover:bg-red-50 flex items-center justify-center transition"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Optional Lump-Sum Total Received + Combined Basket Summary */}
+              <div className="px-3.5 py-3 bg-amber-50/60 border-t border-emerald-900/10 space-y-2.5">
+                {draftItems.length >= 2 && (
+                  <div>
+                    <label
+                      htmlFor="nb-bundle-total"
+                      className="block text-[11px] font-bold text-[#14532D] mb-1"
+                    >
+                      {t.notebookBundleOverrideLabel}
+                    </label>
+                    <input
+                      id="nb-bundle-total"
+                      data-testid="notebook-bundle-total-input"
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={bundleTotalInput}
+                      onChange={(e) => setBundleTotalInput(e.target.value)}
+                      placeholder={t.notebookBundleOverridePlaceholder}
+                      className="w-full min-h-[40px] px-3 rounded-xl bg-white border border-black/15 font-mono font-bold tabular-nums text-sm text-[#14532D] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
+                    />
+                    <p className="text-[10px] text-[#4B554E] mt-0.5">{t.notebookBundleOverrideHint}</p>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono tabular-nums">
+                  <div>
+                    <div className="font-sans text-[10px] font-semibold text-[#4B554E]">
+                      {t.notebookTotalSold}
+                    </div>
+                    <div
+                      data-testid="notebook-draft-total-sold"
+                      className="text-sm font-extrabold text-[#14532D]"
+                    >
+                      {formatNPR(draftSummary.totalSoldPaisa)}
+                    </div>
+                  </div>
+                  {draftSummary.listedCount > 0 && (
+                    <div>
+                      <div className="font-sans text-[10px] font-semibold text-[#4B554E]">
+                        {t.notebookListedTotalLabel}
+                      </div>
+                      <div className="text-sm font-bold text-[#111814]">
+                        {formatNPR(draftSummary.totalListedPaisa)}
+                      </div>
+                    </div>
+                  )}
+                  <div>
+                    <div className="font-sans text-[10px] font-semibold text-[#4B554E]">
+                      {t.notebookProfitLabel}
+                    </div>
+                    <div
+                      data-testid="notebook-draft-total-profit"
+                      className={`text-sm font-extrabold ${
+                        draftSummary.profitKnownCount === 0
+                          ? 'text-[#4B554E]'
+                          : draftSummary.totalProfitPaisa >= 0
+                            ? 'text-[#15803D]'
+                            : 'text-[#DC2626]'
+                      }`}
+                    >
+                      {draftSummary.profitKnownCount > 0
+                        ? `${draftSummary.totalProfitPaisa >= 0 ? '+' : ''}${formatNPR(draftSummary.totalProfitPaisa)}`
+                        : '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="font-sans text-[10px] font-semibold text-[#4B554E]">
+                      {draftSummary.totalExtraPaisa > 0
+                        ? t.notebookExtraLabel
+                        : t.notebookShortfallLabel}
+                    </div>
+                    <div
+                      className={`text-sm font-extrabold ${
+                        draftSummary.totalExtraPaisa > 0
+                          ? 'text-sky-700'
+                          : draftSummary.totalShortfallPaisa > 0
+                            ? 'text-[#B45309]'
+                            : 'text-[#15803D]'
+                      }`}
+                    >
+                      {draftSummary.totalExtraPaisa > 0
+                        ? `+${formatNPR(draftSummary.totalExtraPaisa)}`
+                        : draftSummary.totalShortfallPaisa > 0
+                          ? formatNPR(draftSummary.totalShortfallPaisa)
+                          : 'Rs. 0'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Payment Type + Optional Note */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -643,7 +1272,11 @@ export const SalesNotebookWriter: React.FC<{
               className="min-h-[50px] px-6 rounded-xl bg-[#14532D] hover:bg-[#0F4022] text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition whitespace-nowrap"
             >
               <NotebookPen className="w-4 h-4" />
-              <span>{t.notebookSaveBtn}</span>
+              <span>
+                {totalPendingCount >= 2
+                  ? `${t.notebookSaveAllBtn} (${totalPendingCount})`
+                  : t.notebookSaveBtn}
+              </span>
             </button>
           </div>
         </div>
@@ -689,15 +1322,21 @@ export const SalesNotebookWriter: React.FC<{
           </button>
         </div>
 
-        {todayEntries.length === 0 ? (
+        {todayGroups.length === 0 ? (
           <div className="px-4 py-8 text-center">
             <p className="text-sm font-bold text-[#111814]">{t.notebookEmptyTitle}</p>
             <p className="text-xs text-[#4B554E] mt-1">{t.notebookEmptySub}</p>
           </div>
         ) : (
           <div>
-            {todayEntries.slice(0, 8).map((entry) => (
-              <NotebookEntryRow key={entry.id} entry={entry} lang={lang} onDelete={handleDelete} />
+            {todayGroups.slice(0, 8).map((group) => (
+              <NotebookGroupCard
+                key={group.key}
+                group={group}
+                lang={lang}
+                onDeleteEntry={handleDelete}
+                onDeleteGroup={handleDeleteGroup}
+              />
             ))}
           </div>
         )}
@@ -741,6 +1380,7 @@ export const SalesNotebookViewer: React.FC<{
   }, [entries, scope, todayNpt, selectedDate, search]);
 
   const summary = useMemo(() => summarizeNotebookEntries(filtered), [filtered]);
+  const groupedFiltered = useMemo(() => groupNotebookEntries(filtered), [filtered]);
 
   const periodLabel =
     scope === 'today'
@@ -756,6 +1396,11 @@ export const SalesNotebookViewer: React.FC<{
 
   const handleDelete = (id: string) => {
     deleteNotebookEntry(shop.id, id);
+    onNotify(t.notebookDeletedToast);
+  };
+
+  const handleDeleteGroup = (groupId: string) => {
+    deleteNotebookGroup(shop.id, groupId);
     onNotify(t.notebookDeletedToast);
   };
 
@@ -921,13 +1566,14 @@ export const SalesNotebookViewer: React.FC<{
             </span>
           </div>
           <div>
-            {filtered.map((entry) => (
-              <NotebookEntryRow
-                key={entry.id}
-                entry={entry}
+            {groupedFiltered.map((group) => (
+              <NotebookGroupCard
+                key={group.key}
+                group={group}
                 lang={lang}
                 showDate={scope === 'all'}
-                onDelete={handleDelete}
+                onDeleteEntry={handleDelete}
+                onDeleteGroup={handleDeleteGroup}
               />
             ))}
           </div>

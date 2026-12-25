@@ -315,6 +315,17 @@ export interface Translations {
   notebookDashboardEmpty: string;
   notebookExactPriceBadge: string;
   notebookNoCostHint: string;
+  notebookAddItemBtn: string;
+  notebookDraftListTitle: string;
+  notebookClearDraft: string;
+  notebookSaveAllBtn: string;
+  notebookSavedBatchToast: string;
+  notebookItemAddedToast: string;
+  notebookBundleOverrideLabel: string;
+  notebookBundleOverridePlaceholder: string;
+  notebookBundleOverrideHint: string;
+  notebookGroupBadge: string;
+  notebookMissingSoldForCurrent: string;
 }
 
 const EN: Translations = {
@@ -632,6 +643,17 @@ const EN: Translations = {
   notebookDashboardEmpty: 'Quickly note sold items & price — profit calculates automatically',
   notebookExactPriceBadge: 'Exact list price',
   notebookNoCostHint: 'Cost not set',
+  notebookAddItemBtn: 'Add Item to List',
+  notebookDraftListTitle: 'Customer Items',
+  notebookClearDraft: 'Clear List',
+  notebookSaveAllBtn: 'Save All Items',
+  notebookSavedBatchToast: 'items saved together:',
+  notebookItemAddedToast: 'Added to list:',
+  notebookBundleOverrideLabel: 'Total Received (Optional lump-sum)',
+  notebookBundleOverridePlaceholder: 'Leave empty to use sum above',
+  notebookBundleOverrideHint: 'If customer paid one combined amount (e.g. discount on all items), enter it here.',
+  notebookGroupBadge: 'items together',
+  notebookMissingSoldForCurrent: 'Enter sold price for the current item or clear it before saving.',
 };
 
 const NE: Translations = {
@@ -949,6 +971,17 @@ const NE: Translations = {
   notebookDashboardEmpty: 'सामान र बिक्री रकम टिप्नुहोस् — नाफा र कम पैसा आफै निस्कन्छ',
   notebookExactPriceBadge: 'पूरा लिस्ट मूल्य',
   notebookNoCostHint: 'खरिद दर छैन',
+  notebookAddItemBtn: 'अर्को सामान थप्नुहोस्',
+  notebookDraftListTitle: 'ग्राहकको सामानहरू',
+  notebookClearDraft: 'लिस्ट खाली गर्नुहोस्',
+  notebookSaveAllBtn: 'सबै सामान सेभ गर्नुहोस्',
+  notebookSavedBatchToast: 'सामान एकैसाथ सेभ भयो:',
+  notebookItemAddedToast: 'लिस्टमा थपियो:',
+  notebookBundleOverrideLabel: 'एकमुष्ट प्राप्त रकम (ऐच्छिक)',
+  notebookBundleOverridePlaceholder: 'खाली राखेमा माथिको जम्मा सेभ हुन्छ',
+  notebookBundleOverrideHint: 'ग्राहकले सबै सामानको एकैचोटी छुट सहित रकम दिएमा यहाँ लेख्नुहोस्।',
+  notebookGroupBadge: 'सामान एकैसाथ',
+  notebookMissingSoldForCurrent: 'अहिलेको सामानको बिक्री मूल्य लेख्नुहोस् वा खाली गरेर सेभ गर्नुहोस्।',
 };
 
 export function getTranslations(lang: Language): Translations {
