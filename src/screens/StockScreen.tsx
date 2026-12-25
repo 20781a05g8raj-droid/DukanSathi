@@ -62,6 +62,20 @@ export const StockScreen: React.FC<{
 
   const activeProducts = useMemo(() => products.filter((p) => p.isActive !== false), [products]);
 
+  const lowStockCount = useMemo(
+    () => activeProducts.filter((p) => p.isLowStock || p.stock <= 0 || p.stock <= p.lowStockLimit).length,
+    [activeProducts]
+  );
+
+  const companyCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of activeProducts) {
+      const c = (p.company || '').trim().toLowerCase();
+      if (c) counts.set(c, (counts.get(c) ?? 0) + 1);
+    }
+    return counts;
+  }, [activeProducts]);
+
   const companies = useMemo(() => {
     const map = new Map<string, string>();
     for (const p of activeProducts) {
@@ -308,7 +322,15 @@ export const StockScreen: React.FC<{
     <div className="space-y-4">
       {/* Header + Add CTA */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <h1 className="text-xl font-extrabold text-[#111814]">{t.stockTitle}</h1>
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <h1 className="text-xl font-extrabold text-[#111814]">{t.stockTitle}</h1>
+          <span
+            data-testid="stock-header-count"
+            className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-[#14532D] font-extrabold font-mono tabular-nums text-xs border border-emerald-200"
+          >
+            {activeProducts.length} {t.itemsCountUnit}
+          </span>
+        </div>
         <button
           type="button"
           onClick={openAddSheet}
@@ -317,6 +339,64 @@ export const StockScreen: React.FC<{
           <Plus className="w-5 h-5" />
           <span>{t.addProduct}</span>
         </button>
+      </div>
+
+      {/* Product Count Summary Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+        <div className="rounded-2xl bg-white border border-black/10 px-4 py-3 flex items-center justify-between gap-2">
+          <div>
+            <div className="text-[11px] font-semibold text-[#4B554E]">{t.totalListedProducts}</div>
+            <div
+              data-testid="stock-total-count"
+              className="text-2xl font-extrabold font-mono tabular-nums text-[#14532D] leading-tight mt-0.5"
+            >
+              {activeProducts.length}
+            </div>
+          </div>
+          <div className="w-9 h-9 rounded-xl bg-emerald-50 text-[#14532D] flex items-center justify-center shrink-0">
+            <Package className="w-5 h-5" />
+          </div>
+        </div>
+
+        <div
+          className={`rounded-2xl border px-4 py-3 flex items-center justify-between gap-2 ${
+            lowStockCount > 0
+              ? 'bg-red-50/70 border-red-200'
+              : 'bg-white border-black/10'
+          }`}
+        >
+          <div>
+            <div className="text-[11px] font-semibold text-[#4B554E]">{t.lowStockCountLabel}</div>
+            <div
+              data-testid="stock-low-count"
+              className={`text-2xl font-extrabold font-mono tabular-nums leading-tight mt-0.5 ${
+                lowStockCount > 0 ? 'text-[#DC2626]' : 'text-[#15803D]'
+              }`}
+            >
+              {lowStockCount}
+            </div>
+          </div>
+          <div
+            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+              lowStockCount > 0 ? 'bg-red-100 text-[#DC2626]' : 'bg-emerald-50 text-[#15803D]'
+            }`}
+          >
+            <AlertTriangle className="w-5 h-5" />
+          </div>
+        </div>
+
+        <div className="col-span-2 sm:col-span-1 rounded-2xl bg-white border border-black/10 px-4 py-3 flex items-center justify-between gap-2">
+          <div>
+            <div className="text-[11px] font-semibold text-[#4B554E]">{t.showingCountOf}</div>
+            <div
+              data-testid="stock-filtered-count"
+              className="text-2xl font-extrabold font-mono tabular-nums text-[#111814] leading-tight mt-0.5"
+            >
+              {filtered.length}
+              <span className="text-sm font-semibold text-[#4B554E]"> / {activeProducts.length}</span>
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Search & Company Filter */}
@@ -344,10 +424,11 @@ export const StockScreen: React.FC<{
                   : 'bg-white text-[#4B554E] border-black/10 hover:bg-[#F1F1EC]'
               }`}
             >
-              {t.allCompanies}
+              {t.allCompanies} ({activeProducts.length})
             </button>
             {companies.map((company) => {
               const active = selectedCompany.toLowerCase() === company.toLowerCase();
+              const count = companyCounts.get(company.toLowerCase()) ?? 0;
               return (
                 <button
                   key={company}
@@ -359,7 +440,7 @@ export const StockScreen: React.FC<{
                       : 'bg-white text-[#111814] border-black/10 hover:bg-[#F1F1EC]'
                   }`}
                 >
-                  {company}
+                  {company} ({count})
                 </button>
               );
             })}

@@ -65,6 +65,8 @@ export default function App() {
 
   const [lang, setLang] = useState<Language>('ne');
   const [tab, setTab] = useState<AppTab>('home');
+  const [sellMode, setSellMode] = useState<'pos' | 'notebook'>('pos');
+  const [hisaabMode, setHisaabMode] = useState<'daily' | 'monthly' | 'notebook'>('daily');
   const [dataLoading, setDataLoading] = useState(false);
 
   const { status: syncStatus, snapshot } = useSyncSnapshot();
@@ -553,8 +555,17 @@ export default function App() {
               lang={lang}
               shop={shop}
               data={dashboard}
+              productCount={products.filter((p) => p.isActive !== false).length}
               loading={dataLoading && products.length === 0}
               onNavigate={(nextTab) => setTab(nextTab)}
+              onOpenNotebookWriter={() => {
+                setSellMode('notebook');
+                setTab('sell');
+              }}
+              onOpenNotebookRecords={() => {
+                setHisaabMode('notebook');
+                setTab('hisaab');
+              }}
             />
           )}
 
@@ -565,6 +576,12 @@ export default function App() {
               userRole={user.role}
               products={products}
               loading={dataLoading && products.length === 0}
+              initialMode={sellMode}
+              onModeChange={setSellMode}
+              onOpenNotebookRecords={() => {
+                setHisaabMode('notebook');
+                setTab('hisaab');
+              }}
               onGoToStock={() => setTab('stock')}
               onSaleCompleted={() => {}}
               onNotify={notify}
@@ -596,6 +613,12 @@ export default function App() {
               lang={lang}
               shop={shop}
               userRole={user.role}
+              initialMode={hisaabMode}
+              onModeChange={setHisaabMode}
+              onWriteNotebook={() => {
+                setSellMode('notebook');
+                setTab('sell');
+              }}
               onReportMutated={() => void syncEngine.syncNow()}
               onNotify={notify}
             />

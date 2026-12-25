@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Minus, Package, Plus, Search, ShoppingCart, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Minus, NotebookPen, Package, Plus, Search, ShoppingBag, ShoppingCart, Trash2 } from 'lucide-react';
 import type { BillRecordType, Language, PaymentType, UserRole } from '../lib/businessRules';
 import type { BillDTO, ProductDTO, ShopDTO } from '../lib/api';
 import { getTranslations } from '../lib/i18n';
@@ -14,6 +14,7 @@ import {
 import { syncEngine } from '../lib/syncEngine';
 import { BottomSheet, EmptyState, LoadingSkeleton, ProductThumb } from '../components/ui';
 import { BillModal } from './BillModal';
+import { SalesNotebookWriter } from './SalesNotebook';
 
 interface CartEntry {
   product: ProductDTO;
@@ -22,17 +23,42 @@ interface CartEntry {
   rateDraft?: string;
 }
 
+export type SellMode = 'pos' | 'notebook';
+
 export const SellScreen: React.FC<{
   lang: Language;
   shop: ShopDTO;
   userRole: UserRole;
   products: ProductDTO[];
   loading: boolean;
+  initialMode?: SellMode;
+  onModeChange?: (mode: SellMode) => void;
+  onOpenNotebookRecords?: () => void;
   onGoToStock: () => void;
   onSaleCompleted: () => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
-}> = ({ lang, shop, userRole, products, loading, onGoToStock, onSaleCompleted, onNotify }) => {
+}> = ({
+  lang,
+  shop,
+  userRole,
+  products,
+  loading,
+  initialMode = 'pos',
+  onModeChange,
+  onOpenNotebookRecords,
+  onGoToStock,
+  onSaleCompleted,
+  onNotify,
+}) => {
   const t = getTranslations(lang);
+  const [sellMode, setSellMode] = useState<SellMode>(initialMode);
+  useEffect(() => {
+    setSellMode(initialMode);
+  }, [initialMode]);
+  const switchMode = (next: SellMode) => {
+    setSellMode(next);
+    onModeChange?.(next);
+  };
   const [search, setSearch] = useState('');
   const [selectedCompany, setSelectedCompany] = useState<string>('ALL');
   const [cart, setCart] = useState<Record<number, CartEntry>>({});
@@ -342,7 +368,43 @@ export const SellScreen: React.FC<{
   }
 
   return (
-    <div className={cartList.length > 0 ? 'pb-24' : ''}>
+    <div className={sellMode === 'pos' && cartList.length > 0 ? 'pb-24' : ''}>
+      {/* Mode Switcher: Existing POS Billing vs Quick Sales Notebook */}
+      <div className="mb-3 grid grid-cols-2 p-1 rounded-2xl bg-[#EBEBE5] border border-black/10 max-w-md">
+        <button
+          type="button"
+          data-testid="sell-mode-pos"
+          onClick={() => switchMode('pos')}
+          className={`min-h-[42px] px-3 rounded-xl text-xs sm:text-sm font-bold transition flex items-center justify-center gap-1.5 whitespace-nowrap ${
+            sellMode === 'pos' ? 'bg-[#14532D] text-white shadow-xs' : 'text-[#4B554E]'
+          }`}
+        >
+          <ShoppingBag className="w-4 h-4 shrink-0" />
+          <span>{t.posModeTab}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="sell-mode-notebook"
+          onClick={() => switchMode('notebook')}
+          className={`min-h-[42px] px-3 rounded-xl text-xs sm:text-sm font-bold transition flex items-center justify-center gap-1.5 whitespace-nowrap ${
+            sellMode === 'notebook' ? 'bg-[#14532D] text-white shadow-xs' : 'text-[#4B554E]'
+          }`}
+        >
+          <NotebookPen className="w-4 h-4 shrink-0" />
+          <span>{t.notebookModeTab}</span>
+        </button>
+      </div>
+
+      {sellMode === 'notebook' ? (
+        <SalesNotebookWriter
+          lang={lang}
+          shop={shop}
+          products={activeProducts}
+          onOpenRecords={() => onOpenNotebookRecords?.()}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
       {/* Sticky Search + Company Filter Header */}
       <div className="sticky top-0 z-20 bg-[#F7F7F4]/95 backdrop-blur-sm pb-3 pt-1 space-y-2.5">
         <div className="relative">
@@ -357,6 +419,12 @@ export const SellScreen: React.FC<{
           />
         </div>
 
+        <div className="flex items-center justify-between gap-2 text-xs text-[#4B554E]">
+          <span className="font-semibold tabular-nums">
+            {t.showingCountOf}: <strong className="text-[#111814]">{filteredProducts.length}</strong> / {activeProducts.length} {t.itemsCountUnit}
+          </span>
+        </div>
+
         {companies.length > 0 && (
           <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
             <button
@@ -368,7 +436,7 @@ export const SellScreen: React.FC<{
                   : 'bg-white text-[#4B554E] border-black/10 hover:bg-[#F1F1EC]'
               }`}
             >
-              {t.allCompanies}
+              {t.allCompanies} ({activeProducts.length})
             </button>
             {companies.map((company) => {
               const active = selectedCompany.toLowerCase() === company.toLowerCase();
@@ -969,6 +1037,8 @@ export const SellScreen: React.FC<{
         }}
         onNotify={onNotify}
       />
+        </>
+      )}
     </div>
   );
 };

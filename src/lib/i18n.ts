@@ -268,6 +268,53 @@ export interface Translations {
   viewOrPayBill: string;
   receivedSaleLabel: string;
   savePartialBillBtn: string;
+  totalListedProducts: string;
+  showingCountOf: string;
+  lowStockCountLabel: string;
+  itemsCountUnit: string;
+  posModeTab: string;
+  notebookModeTab: string;
+  notebookTitle: string;
+  notebookSubtitle: string;
+  notebookItemLabel: string;
+  notebookItemPlaceholder: string;
+  notebookMatchedBadge: string;
+  notebookUnlistedHint: string;
+  notebookQtyLabel: string;
+  notebookSoldPriceLabel: string;
+  notebookSoldPricePlaceholder: string;
+  notebookCostOptionalLabel: string;
+  notebookListedTotalLabel: string;
+  notebookCostTotalLabel: string;
+  notebookProfitLabel: string;
+  notebookLossLabel: string;
+  notebookShortfallLabel: string;
+  notebookExtraLabel: string;
+  notebookNoteLabel: string;
+  notebookNotePlaceholder: string;
+  notebookSaveBtn: string;
+  notebookSavedToast: string;
+  notebookViewAllRecords: string;
+  notebookTodayRecords: string;
+  notebookAllRecords: string;
+  notebookEmptyTitle: string;
+  notebookEmptySub: string;
+  notebookDeleteConfirm: string;
+  notebookDeletedToast: string;
+  notebookShareWhatsApp: string;
+  notebookEntriesCount: string;
+  notebookTotalSold: string;
+  notebookTotalProfit: string;
+  notebookTotalShortfall: string;
+  notebookFilterAll: string;
+  notebookSearchPlaceholder: string;
+  notebookRecordOnlyHint: string;
+  notebookQuickWriteCta: string;
+  notebookQuickViewCta: string;
+  notebookDashboardTitle: string;
+  notebookDashboardEmpty: string;
+  notebookExactPriceBadge: string;
+  notebookNoCostHint: string;
 }
 
 const EN: Translations = {
@@ -538,6 +585,53 @@ const EN: Translations = {
   viewOrPayBill: 'View / Pay',
   receivedSaleLabel: 'Received',
   savePartialBillBtn: 'Save Bill & Add Baki to Udhaar',
+  totalListedProducts: 'Listed Products',
+  showingCountOf: 'Showing',
+  lowStockCountLabel: 'Low Stock',
+  itemsCountUnit: 'items',
+  posModeTab: 'POS Billing',
+  notebookModeTab: 'Sales Notebook',
+  notebookTitle: 'Sales Notebook',
+  notebookSubtitle: 'Type item name & sold price — auto-calculates profit & short amount',
+  notebookItemLabel: 'Product / Item Name',
+  notebookItemPlaceholder: 'Type item name (e.g. Moringa, Oil, Rice)...',
+  notebookMatchedBadge: 'Matched from List',
+  notebookUnlistedHint: 'Custom item (not in list)',
+  notebookQtyLabel: 'Qty',
+  notebookSoldPriceLabel: 'Sold For (Total Rs.)',
+  notebookSoldPricePlaceholder: 'e.g. 450',
+  notebookCostOptionalLabel: 'Cost Price per Unit (Optional, for profit)',
+  notebookListedTotalLabel: 'List Price',
+  notebookCostTotalLabel: 'Cost',
+  notebookProfitLabel: 'Profit',
+  notebookLossLabel: 'Loss',
+  notebookShortfallLabel: 'Kam Paisa',
+  notebookExtraLabel: 'Extra',
+  notebookNoteLabel: 'Note / Customer (Optional)',
+  notebookNotePlaceholder: 'e.g. Regular customer, discount...',
+  notebookSaveBtn: 'Save to Notebook',
+  notebookSavedToast: 'Saved to notebook:',
+  notebookViewAllRecords: 'All Records',
+  notebookTodayRecords: "Today's Notebook",
+  notebookAllRecords: 'Sales Notebook Records',
+  notebookEmptyTitle: 'No notebook entries yet',
+  notebookEmptySub: 'Quickly write any item sold and its price to track profit & short amount.',
+  notebookDeleteConfirm: 'Delete this entry?',
+  notebookDeletedToast: 'Notebook entry deleted.',
+  notebookShareWhatsApp: 'Share Notebook',
+  notebookEntriesCount: 'Entries',
+  notebookTotalSold: 'Total Sold',
+  notebookTotalProfit: 'Total Profit',
+  notebookTotalShortfall: 'Kam Paisa Aaya',
+  notebookFilterAll: 'All',
+  notebookSearchPlaceholder: 'Search notebook by item, company or note...',
+  notebookRecordOnlyHint: 'Saved as quick notebook record (does not change POS stock or bills).',
+  notebookQuickWriteCta: 'Write Sale Note',
+  notebookQuickViewCta: 'View Records',
+  notebookDashboardTitle: 'Sales Notebook',
+  notebookDashboardEmpty: 'Quickly note sold items & price — profit calculates automatically',
+  notebookExactPriceBadge: 'Exact list price',
+  notebookNoCostHint: 'Cost not set',
 };
 
 const NE: Translations = {
@@ -808,6 +902,53 @@ const NE: Translations = {
   viewOrPayBill: 'हेर्नुहोस् / तिर्नुहोस्',
   receivedSaleLabel: 'प्राप्त',
   savePartialBillBtn: 'बिल सेभ गरी बाँकी उधारोमा लेख्नुहोस्',
+  totalListedProducts: 'कुल लिस्ट सामान',
+  showingCountOf: 'देखाइएका',
+  lowStockCountLabel: 'कम स्टक',
+  itemsCountUnit: 'सामान',
+  posModeTab: 'POS बिलिङ',
+  notebookModeTab: 'बिक्री नोटबुक',
+  notebookTitle: 'बिक्री नोटबुक',
+  notebookSubtitle: 'सामानको नाम र बिक्री मूल्य लेख्नुहोस् — नाफा र कम पैसा आफै हिसाब हुन्छ',
+  notebookItemLabel: 'सामानको नाम',
+  notebookItemPlaceholder: 'सामानको नाम लेख्नुहोस् (जस्तै: Moringa, तेल, चामल)...',
+  notebookMatchedBadge: 'लिस्टबाट मिल्यो',
+  notebookUnlistedHint: 'लिस्ट बाहिरको सामान',
+  notebookQtyLabel: 'परिमाण',
+  notebookSoldPriceLabel: 'बिक्री रकम (जम्मा Rs.)',
+  notebookSoldPricePlaceholder: 'जस्तै: 450',
+  notebookCostOptionalLabel: 'खरिद दर प्रति थान (ऐच्छिक, नाफाको लागि)',
+  notebookListedTotalLabel: 'लिस्ट मूल्य',
+  notebookCostTotalLabel: 'खरिद',
+  notebookProfitLabel: 'नाफा',
+  notebookLossLabel: 'घाटा',
+  notebookShortfallLabel: 'कम पैसा',
+  notebookExtraLabel: 'बढी',
+  notebookNoteLabel: 'नोट / ग्राहक (ऐच्छिक)',
+  notebookNotePlaceholder: 'जस्तै: नियमित ग्राहक, छुट...',
+  notebookSaveBtn: 'नोटबुकमा सेभ गर्नुहोस्',
+  notebookSavedToast: 'नोटबुकमा सेभ भयो:',
+  notebookViewAllRecords: 'सबै रेकर्ड',
+  notebookTodayRecords: 'आजको नोटबुक',
+  notebookAllRecords: 'बिक्री नोटबुक रेकर्ड',
+  notebookEmptyTitle: 'नोटबुकमा अझै रेकर्ड छैन',
+  notebookEmptySub: 'बिक्री भएको सामान र रकम लेखेर नाफा र कम पैसा सजिलै राख्नुहोस्।',
+  notebookDeleteConfirm: 'यो रेकर्ड हटाउने?',
+  notebookDeletedToast: 'नोटबुक रेकर्ड हटाइयो।',
+  notebookShareWhatsApp: 'नोटबुक WhatsApp',
+  notebookEntriesCount: 'कुल रेकर्ड',
+  notebookTotalSold: 'जम्मा बिक्री',
+  notebookTotalProfit: 'जम्मा नाफा',
+  notebookTotalShortfall: 'कम पैसा आएको',
+  notebookFilterAll: 'सबै',
+  notebookSearchPlaceholder: 'सामान, कम्पनी वा नोट खोज्नुहोस्...',
+  notebookRecordOnlyHint: 'यो छिटो नोटबुक रेकर्ड हो (POS स्टक वा बिलमा असर गर्दैन)।',
+  notebookQuickWriteCta: 'बिक्री लेख्नुहोस्',
+  notebookQuickViewCta: 'रेकर्ड हेर्नुहोस्',
+  notebookDashboardTitle: 'बिक्री नोटबुक',
+  notebookDashboardEmpty: 'सामान र बिक्री रकम टिप्नुहोस् — नाफा र कम पैसा आफै निस्कन्छ',
+  notebookExactPriceBadge: 'पूरा लिस्ट मूल्य',
+  notebookNoCostHint: 'खरिद दर छैन',
 };
 
 export function getTranslations(lang: Language): Translations {

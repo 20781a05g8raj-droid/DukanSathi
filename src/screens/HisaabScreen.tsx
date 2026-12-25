@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Calendar, ChevronRight, ClipboardList, FileText, MessageCircle } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { BookOpenText, Calendar, ChevronRight, ClipboardList, FileText, MessageCircle } from 'lucide-react';
 import {
   buildDailyReportWhatsAppText,
   buildMonthlyReportWhatsAppText,
@@ -24,23 +24,43 @@ import {
 } from '../lib/timezone';
 import { EmptyState } from '../components/ui';
 import { BillModal } from './BillModal';
+import { SalesNotebookViewer } from './SalesNotebook';
 
-type HisaabMode = 'daily' | 'monthly';
+export type HisaabMode = 'daily' | 'monthly' | 'notebook';
 
 export const HisaabScreen: React.FC<{
   lang: Language;
   shop: ShopDTO;
   userRole: UserRole;
+  initialMode?: HisaabMode;
+  onModeChange?: (mode: HisaabMode) => void;
+  onWriteNotebook?: () => void;
   onReportMutated: () => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
-}> = ({ lang, shop, userRole, onReportMutated, onNotify }) => {
+}> = ({
+  lang,
+  shop,
+  userRole,
+  initialMode = 'daily',
+  onModeChange,
+  onWriteNotebook,
+  onReportMutated,
+  onNotify,
+}) => {
   const t = getTranslations(lang);
   const todayNpt = getNptDateString();
   const yesterdayNpt = getNptYesterdayString();
   const thisMonthNpt = getNptMonthString();
   const lastMonthNpt = getNptPrevMonthString();
 
-  const [mode, setMode] = useState<HisaabMode>('daily');
+  const [mode, setMode] = useState<HisaabMode>(initialMode);
+  useEffect(() => {
+    setMode(initialMode);
+  }, [initialMode]);
+  const switchMode = (next: HisaabMode) => {
+    setMode(next);
+    onModeChange?.(next);
+  };
   const [selectedDate, setSelectedDate] = useState(todayNpt);
   const [selectedMonth, setSelectedMonth] = useState(thisMonthNpt);
   const [activeBill, setActiveBill] = useState<BillDTO | null>(null);
@@ -116,12 +136,12 @@ export const HisaabScreen: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-extrabold text-[#111814]">{t.hisaabTitle}</h1>
 
-        {/* Daily / Monthly Switch */}
-        <div className="grid grid-cols-2 p-1 rounded-2xl bg-[#EBEBE5] border border-black/10">
+        {/* Daily / Monthly / Notebook Switch */}
+        <div className="grid grid-cols-3 p-1 rounded-2xl bg-[#EBEBE5] border border-black/10">
           <button
             type="button"
-            onClick={() => setMode('daily')}
-            className={`min-h-[40px] px-4 rounded-xl text-sm font-bold transition whitespace-nowrap ${
+            onClick={() => switchMode('daily')}
+            className={`min-h-[40px] px-3 sm:px-4 rounded-xl text-xs sm:text-sm font-bold transition whitespace-nowrap ${
               mode === 'daily' ? 'bg-[#14532D] text-white' : 'text-[#4B554E]'
             }`}
           >
@@ -129,17 +149,35 @@ export const HisaabScreen: React.FC<{
           </button>
           <button
             type="button"
-            onClick={() => setMode('monthly')}
-            className={`min-h-[40px] px-4 rounded-xl text-sm font-bold transition whitespace-nowrap ${
+            onClick={() => switchMode('monthly')}
+            className={`min-h-[40px] px-3 sm:px-4 rounded-xl text-xs sm:text-sm font-bold transition whitespace-nowrap ${
               mode === 'monthly' ? 'bg-[#14532D] text-white' : 'text-[#4B554E]'
             }`}
           >
             {t.monthlyTab}
           </button>
+          <button
+            type="button"
+            data-testid="hisaab-notebook-tab"
+            onClick={() => switchMode('notebook')}
+            className={`min-h-[40px] px-3 sm:px-4 rounded-xl text-xs sm:text-sm font-bold transition whitespace-nowrap flex items-center justify-center gap-1 ${
+              mode === 'notebook' ? 'bg-[#14532D] text-white' : 'text-[#4B554E]'
+            }`}
+          >
+            <BookOpenText className="w-3.5 h-3.5 hidden sm:block" />
+            <span>{t.notebookModeTab}</span>
+          </button>
         </div>
       </div>
 
-      {mode === 'daily' ? (
+      {mode === 'notebook' ? (
+        <SalesNotebookViewer
+          lang={lang}
+          shop={shop}
+          onWriteNew={() => onWriteNotebook?.()}
+          onNotify={onNotify}
+        />
+      ) : mode === 'daily' ? (
         <>
           {/* Date Filter Bar */}
           <div className="flex flex-wrap items-center gap-2">

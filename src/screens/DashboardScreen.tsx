@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   BookOpen,
+  BookOpenText,
   CheckCircle2,
   ClipboardList,
+  NotebookPen,
   Package,
   ShoppingBag,
 } from 'lucide-react';
@@ -12,6 +14,8 @@ import type { Language } from '../lib/businessRules';
 import type { DashboardDTO, ShopDTO } from '../lib/api';
 import { getTranslations } from '../lib/i18n';
 import { formatNPR } from '../lib/money';
+import { summarizeNotebookEntries, useSalesNotebook } from '../lib/salesNotebook';
+import { getNptDateString } from '../lib/timezone';
 import { LoadingSkeleton, PWAInstallButton } from '../components/ui';
 
 export type AppTab = 'home' | 'sell' | 'stock' | 'udhaar' | 'hisaab' | 'settings';
@@ -20,10 +24,28 @@ export const DashboardScreen: React.FC<{
   lang: Language;
   shop: ShopDTO;
   data: DashboardDTO | null;
+  productCount: number;
   loading: boolean;
   onNavigate: (tab: AppTab) => void;
-}> = ({ lang, shop, data, loading, onNavigate }) => {
+  onOpenNotebookWriter?: () => void;
+  onOpenNotebookRecords?: () => void;
+}> = ({
+  lang,
+  shop,
+  data,
+  productCount,
+  loading,
+  onNavigate,
+  onOpenNotebookWriter,
+  onOpenNotebookRecords,
+}) => {
   const t = getTranslations(lang);
+  const todayNpt = getNptDateString();
+  const notebookEntries = useSalesNotebook(shop.id);
+  const todayNotebook = useMemo(
+    () => summarizeNotebookEntries(notebookEntries.filter((e) => e.nptDate === todayNpt)),
+    [notebookEntries, todayNpt]
+  );
 
   const hour = new Date().getHours();
   const greeting =
@@ -96,6 +118,12 @@ export const DashboardScreen: React.FC<{
             </span>
           </div>
           <div className="flex items-center gap-2">
+            <span className="text-emerald-100/80">{t.totalListedProducts}:</span>
+            <span data-testid="dashboard-product-count" className="font-bold font-mono tabular-nums text-emerald-200">
+              {productCount}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
             <span className="text-emerald-100/80">{t.totalUdhaarBaki}:</span>
             <span className="font-bold font-mono tabular-nums text-amber-300">
               {formatNPR(summary.totalUdhaarOutstandingPaisa)}
@@ -138,7 +166,12 @@ export const DashboardScreen: React.FC<{
             <div className="w-11 h-11 rounded-xl bg-emerald-100 text-[#14532D] flex items-center justify-center shrink-0">
               <Package className="w-6 h-6" />
             </div>
-            <span className="font-bold text-base leading-tight">{t.actionStock}</span>
+            <div className="min-w-0">
+              <div className="font-bold text-base leading-tight">{t.actionStock}</div>
+              <div className="text-[11px] font-semibold font-mono tabular-nums text-[#4B554E] mt-0.5">
+                {productCount} {t.itemsCountUnit}
+              </div>
+            </div>
           </button>
 
           <button
@@ -150,6 +183,60 @@ export const DashboardScreen: React.FC<{
               <ClipboardList className="w-6 h-6" />
             </div>
             <span className="font-bold text-base leading-tight">{t.actionHisaab}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Quick Sales Notebook Card */}
+      <div className="rounded-2xl bg-[#FFFEF8] border border-amber-900/15 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="w-11 h-11 rounded-xl bg-amber-100 text-[#92400E] flex items-center justify-center shrink-0">
+            <NotebookPen className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-base font-extrabold text-[#111814]">{t.notebookDashboardTitle}</h2>
+            {todayNotebook.entryCount === 0 ? (
+              <p className="text-xs text-[#4B554E] mt-0.5">{t.notebookDashboardEmpty}</p>
+            ) : (
+              <div className="text-xs font-mono tabular-nums text-[#4B554E] mt-0.5 flex flex-wrap gap-x-2.5 gap-y-0.5">
+                <span>
+                  {todayNotebook.entryCount} {t.itemsCountUnit}
+                </span>
+                <span>
+                  {t.notebookTotalSold}: <strong className="text-[#111814]">{formatNPR(todayNotebook.totalSoldPaisa)}</strong>
+                </span>
+                {todayNotebook.profitKnownCount > 0 && (
+                  <span className="text-[#15803D] font-bold">
+                    {t.notebookProfitLabel}: {todayNotebook.totalProfitPaisa >= 0 ? '+' : ''}
+                    {formatNPR(todayNotebook.totalProfitPaisa)}
+                  </span>
+                )}
+                {todayNotebook.totalShortfallPaisa > 0 && (
+                  <span className="text-[#B45309] font-bold">
+                    {t.notebookShortfallLabel}: {formatNPR(todayNotebook.totalShortfallPaisa)}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => (onOpenNotebookWriter ? onOpenNotebookWriter() : onNavigate('sell'))}
+            className="min-h-[44px] px-4 rounded-xl bg-[#14532D] hover:bg-[#0F4022] text-white font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap transition"
+          >
+            <NotebookPen className="w-4 h-4" />
+            <span>{t.notebookQuickWriteCta}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => (onOpenNotebookRecords ? onOpenNotebookRecords() : onNavigate('hisaab'))}
+            className="min-h-[44px] px-4 rounded-xl bg-white hover:bg-amber-50 border border-black/10 text-[#111814] font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap transition"
+          >
+            <BookOpenText className="w-4 h-4" />
+            <span>{t.notebookQuickViewCta}</span>
           </button>
         </div>
       </div>
